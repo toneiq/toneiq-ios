@@ -104,9 +104,9 @@ export function useHealthCheck<
 }
 
 /**
- * Receives a streaming audio metering chunk (dBFS samples), logs receipt, and discards immediately — no persistence of any kind. The client streams metering samples only; no audio files are created.
+ * Receives a streaming in-memory PCM audio chunk, logs receipt, and discards immediately — no persistence of any kind. Client captures audio via AVAudioEngine tap (iOS) or Web Audio API (web); no audio files are created on the client.
 
- * @summary Receive ephemeral audio metering chunk
+ * @summary Receive ephemeral PCM audio chunk
  */
 export const getReceiveAudioChunkUrl = () => {
   return `/api/audio/chunk`;
@@ -169,7 +169,7 @@ export type ReceiveAudioChunkMutationBody = BodyType<AudioChunk>;
 export type ReceiveAudioChunkMutationError = ErrorType<unknown>;
 
 /**
- * @summary Receive ephemeral audio metering chunk
+ * @summary Receive ephemeral PCM audio chunk
  */
 export const useReceiveAudioChunk = <
   TError = ErrorType<unknown>,

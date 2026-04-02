@@ -21,7 +21,10 @@ pnpm workspace monorepo using TypeScript. Each package manages its own dependenc
 ```text
 artifacts-monorepo/
 ├── artifacts/              # Deployable applications
-│   └── api-server/         # Express API server
+│   ├── api-server/         # Express API server
+│   └── mobile/             # Expo iOS app (Ephemeral Mic)
+│       └── modules/
+│           └── ephemeral-mic/  # Local Expo native module (AVAudioEngine PCM tap)
 ├── lib/                    # Shared libraries
 │   ├── api-spec/           # OpenAPI spec + Orval codegen config
 │   ├── api-client-react/   # Generated React Query hooks
@@ -34,6 +37,23 @@ artifacts-monorepo/
 ├── tsconfig.json           # Root TS project references
 └── package.json            # Root package with hoisted devDeps
 ```
+
+## Ephemeral Mic App (artifacts/mobile)
+
+Single-screen Expo iOS app implementing Phase 1A of a minimal viable intelligence pipeline.
+
+**Core design principle**: Zero persistence — nothing written to device storage.
+
+**Capture architecture**:
+- iOS native (development build): `EphemeralMicModule.swift` uses `AVAudioEngine.inputNode.installTap()` to receive raw PCM Float32 frames in memory via a callback. No `AVAudioRecorder`, no file I/O.
+- Web / Expo Go preview: Web Audio API `ScriptProcessorNode` — PCM frames accumulated in memory in the browser. No file I/O.
+
+**Streaming**: Base64-encoded PCM Float32LE chunks (~2s) streamed to `POST /api/audio/chunk`. Server logs metadata and discards. Rolling in-memory buffer holds max ~10s.
+
+**Local native module**: `artifacts/mobile/modules/ephemeral-mic/`
+- `ios/EphemeralMicModule.swift` — Swift Expo module using AVAudioEngine
+- `index.ts` — TypeScript interface with native + web fallback
+- Requires a development build (not Expo Go) for native iOS PCM capture
 
 ## TypeScript & Composite Projects
 

@@ -6,7 +6,6 @@ import {
   Platform,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useAudioRecorder, AudioModule } from "expo-audio";
 import { useColors } from "@/hooks/useColors";
 import { MicButton } from "@/components/MicButton";
 import { WaveformVisualizer } from "@/components/WaveformVisualizer";
@@ -15,7 +14,6 @@ import {
   startCapture,
   stopCapture,
   StreamingStatus,
-  CAPTURE_RECORDING_OPTIONS,
 } from "@/lib/audioStreamer";
 import { audioBuffer } from "@/lib/audioBuffer";
 
@@ -32,14 +30,7 @@ export default function HomeScreen() {
   const [bufferDurationMs, setBufferDurationMs] = useState(0);
   const chunksRef = useRef(0);
 
-  const recorder = useAudioRecorder(CAPTURE_RECORDING_OPTIONS);
-
   const isActive = status === "listening" || status === "streaming";
-
-  // Pre-warm permissions on mount
-  useEffect(() => {
-    AudioModule.requestRecordingPermissionsAsync().catch(() => {});
-  }, []);
 
   const handlePress = useCallback(async () => {
     if (isActive) {
@@ -51,7 +42,6 @@ export default function HomeScreen() {
     } else {
       chunksRef.current = 0;
       await startCapture(
-        recorder,
         {
           onStatusChange: (s) => setStatus(s),
           onChunkStreamed: () => {
@@ -68,7 +58,7 @@ export default function HomeScreen() {
         API_BASE
       );
     }
-  }, [isActive, recorder]);
+  }, [isActive]);
 
   const topPad = Platform.OS === "web" ? 67 : insets.top;
   const botPad = Platform.OS === "web" ? 34 : insets.bottom;

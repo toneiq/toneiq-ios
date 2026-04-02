@@ -16,9 +16,9 @@ export const HealthCheckResponse = zod.object({
 });
 
 /**
- * Receives a streaming audio metering chunk (dBFS samples), logs receipt, and discards immediately — no persistence of any kind. The client streams metering samples only; no audio files are created.
+ * Receives a streaming in-memory PCM audio chunk, logs receipt, and discards immediately — no persistence of any kind. Client captures audio via AVAudioEngine tap (iOS) or Web Audio API (web); no audio files are created on the client.
 
- * @summary Receive ephemeral audio metering chunk
+ * @summary Receive ephemeral PCM audio chunk
  */
 export const ReceiveAudioChunkBody = zod
   .object({
@@ -28,25 +28,26 @@ export const ReceiveAudioChunkBody = zod
     sequenceNumber: zod
       .number()
       .describe("Chunk sequence number within session"),
-    meteringDb: zod
-      .array(zod.number())
+    base64Pcm: zod
+      .string()
       .describe(
-        "Array of dBFS metering samples captured at ~10 Hz. Approximately (durationMs \/ 100) samples per chunk.\n",
+        "Base64-encoded PCM Float32LE audio samples (raw microphone frames). Encoding is always little-endian 32-bit float interleaved.\n",
       ),
+    sampleRate: zod
+      .number()
+      .describe("Audio sample rate in Hz (typically 44100 or 48000)"),
+    channels: zod.number().describe("Number of audio channels (1 = mono)"),
+    encoding: zod.enum(["pcm_f32le"]).describe("Audio encoding format"),
     durationMs: zod
       .number()
       .optional()
-      .describe("Duration of this chunk window in milliseconds"),
-    sampleRate: zod
-      .number()
-      .optional()
-      .describe("Metering sample rate in Hz (samples per second)"),
+      .describe("Duration of this chunk in milliseconds"),
     timestamp: zod
       .number()
       .describe("Unix timestamp (ms) when chunk was captured"),
   })
   .describe(
-    "An ephemeral audio metering chunk. Contains in-memory metering samples (dBFS) collected over a short time window. No audio files are written on the client; this payload is discarded server-side without persistence.\n",
+    "An ephemeral raw PCM audio chunk. Captured in-memory via AVAudioEngine.inputNode.installTap() on iOS or Web Audio API on web. No audio files are written on the client. Server discards immediately.\n",
   );
 
 export const ReceiveAudioChunkResponse = zod.object({

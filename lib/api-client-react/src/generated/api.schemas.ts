@@ -10,7 +10,17 @@ export interface HealthStatus {
 }
 
 /**
- * An ephemeral audio metering chunk. Contains in-memory metering samples (dBFS) collected over a short time window. No audio files are written on the client; this payload is discarded server-side without persistence.
+ * Audio encoding format
+ */
+export type AudioChunkEncoding =
+  (typeof AudioChunkEncoding)[keyof typeof AudioChunkEncoding];
+
+export const AudioChunkEncoding = {
+  pcm_f32le: "pcm_f32le",
+} as const;
+
+/**
+ * An ephemeral raw PCM audio chunk. Captured in-memory via AVAudioEngine.inputNode.installTap() on iOS or Web Audio API on web. No audio files are written on the client. Server discards immediately.
 
  */
 export interface AudioChunk {
@@ -18,13 +28,17 @@ export interface AudioChunk {
   sessionId: string;
   /** Chunk sequence number within session */
   sequenceNumber: number;
-  /** Array of dBFS metering samples captured at ~10 Hz. Approximately (durationMs / 100) samples per chunk.
+  /** Base64-encoded PCM Float32LE audio samples (raw microphone frames). Encoding is always little-endian 32-bit float interleaved.
    */
-  meteringDb: number[];
-  /** Duration of this chunk window in milliseconds */
+  base64Pcm: string;
+  /** Audio sample rate in Hz (typically 44100 or 48000) */
+  sampleRate: number;
+  /** Number of audio channels (1 = mono) */
+  channels: number;
+  /** Audio encoding format */
+  encoding: AudioChunkEncoding;
+  /** Duration of this chunk in milliseconds */
   durationMs?: number;
-  /** Metering sample rate in Hz (samples per second) */
-  sampleRate?: number;
   /** Unix timestamp (ms) when chunk was captured */
   timestamp: number;
 }

@@ -30,11 +30,12 @@ paths:
     post:
       operationId: receiveAudioChunk
       tags: [audio]
-      summary: Receive ephemeral audio metering chunk
+      summary: Receive ephemeral PCM audio chunk
       description: >
-        Receives a streaming audio metering chunk (dBFS samples), logs receipt,
+        Receives a streaming in-memory PCM audio chunk, logs receipt,
         and discards immediately — no persistence of any kind.
-        The client streams metering samples only; no audio files are created.
+        Client captures audio via AVAudioEngine tap (iOS) or Web Audio API (web);
+        no audio files are created on the client.
       requestBody:
         required: true
         content:
@@ -60,9 +61,9 @@ components:
     AudioChunk:
       type: object
       description: >
-        An ephemeral audio metering chunk. Contains in-memory metering samples
-        (dBFS) collected over a short time window. No audio files are written
-        on the client; this payload is discarded server-side without persistence.
+        An ephemeral raw PCM audio chunk. Captured in-memory via
+        AVAudioEngine.inputNode.installTap() on iOS or Web Audio API on web.
+        No audio files are written on the client. Server discards immediately.
       properties:
         sessionId:
           type: string
@@ -70,26 +71,34 @@ components:
         sequenceNumber:
           type: integer
           description: Chunk sequence number within session
-        meteringDb:
-          type: array
-          items:
-            type: number
+        base64Pcm:
+          type: string
           description: >
-            Array of dBFS metering samples captured at ~10 Hz.
-            Approximately (durationMs / 100) samples per chunk.
+            Base64-encoded PCM Float32LE audio samples (raw microphone frames).
+            Encoding is always little-endian 32-bit float interleaved.
+        sampleRate:
+          type: integer
+          description: Audio sample rate in Hz (typically 44100 or 48000)
+        channels:
+          type: integer
+          description: Number of audio channels (1 = mono)
+        encoding:
+          type: string
+          enum: ["pcm_f32le"]
+          description: Audio encoding format
         durationMs:
           type: number
-          description: Duration of this chunk window in milliseconds
-        sampleRate:
-          type: number
-          description: Metering sample rate in Hz (samples per second)
+          description: Duration of this chunk in milliseconds
         timestamp:
           type: integer
           description: Unix timestamp (ms) when chunk was captured
       required:
         - sessionId
         - sequenceNumber
-        - meteringDb
+        - base64Pcm
+        - sampleRate
+        - channels
+        - encoding
         - timestamp
     AudioChunkAck:
       type: object

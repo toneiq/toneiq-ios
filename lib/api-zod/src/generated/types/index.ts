@@ -8,4 +8,5 @@
 
 export * from "./audioChunk";
 export * from "./audioChunkAck";
+export * from "./audioChunkEncoding";
 export * from "./healthStatus";

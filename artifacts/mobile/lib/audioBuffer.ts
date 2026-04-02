@@ -5,18 +5,20 @@
  * All data lives in RAM only. Chunks beyond the 10-second window are dropped.
  * The buffer is fully cleared on stopCapture().
  *
- * ChunkData contains metering samples (dBFS values at 10 Hz) — no audio files,
- * no file URIs, no raw PCM data written anywhere.
+ * ChunkData contains base64-encoded PCM Float32LE audio frames, captured
+ * in-memory via AVAudioEngine tap (iOS native) or Web Audio API (web).
+ * No file URIs, no file reads, no file writes at any point.
  */
 
 export interface AudioChunkData {
   sessionId: string;
   sequenceNumber: number;
-  /** Array of dBFS metering samples (one per ~100 ms, i.e. 10 Hz). */
-  meteringDb: number[];
-  durationMs: number;
-  /** Metering sample rate in Hz (samples per second). */
+  /** Base64-encoded PCM Float32LE audio samples (raw microphone frames). */
+  base64Pcm: string;
   sampleRate: number;
+  channels: number;
+  encoding: "pcm_f32le";
+  durationMs: number;
   timestamp: number;
 }
 

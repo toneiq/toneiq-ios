@@ -33,13 +33,7 @@
         }
       ],
       "expo-font",
-      "expo-web-browser",
-      [
-        "expo-audio",
-        {
-          "microphonePermission": "This app captures live audio for real-time ephemeral streaming. Nothing is saved to your device."
-        }
-      ]
+      "expo-web-browser"
     ],
     "experiments": {
       "typedRoutes": true,

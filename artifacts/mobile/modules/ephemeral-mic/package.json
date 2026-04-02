@@ -1,0 +1,9 @@
+{
+  "name": "ephemeral-mic",
+  "version": "1.0.0",
+  "description": "AVAudioEngine-based in-memory PCM microphone capture for Ephemeral Mic app",
+  "main": "index.ts",
+  "exports": {
+    ".": "./index.ts"
+  }
+}
