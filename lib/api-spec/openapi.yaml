@@ -12,6 +12,8 @@ tags:
     description: Health operations
   - name: audio
     description: Ephemeral audio streaming (no persistence)
+  - name: transcript
+    description: Live transcript SSE stream
 paths:
   /healthz:
     get:
@@ -32,10 +34,10 @@ paths:
       tags: [audio]
       summary: Receive ephemeral PCM audio chunk
       description: >
-        Receives a streaming in-memory PCM audio chunk, logs receipt,
-        and discards immediately — no persistence of any kind.
-        Client captures audio via AVAudioEngine tap (iOS) or Web Audio API (web);
-        no audio files are created on the client.
+        Receives a streaming in-memory PCM audio chunk. Decodes Float32LE PCM,
+        converts to Int16LE, and forwards to Deepgram for transcription.
+        Audio is never stored — forwarded bytes are released immediately.
+        Client captures audio via AVAudioEngine tap (iOS) or Web Audio API (web).
       requestBody:
         required: true
         content:
@@ -44,11 +46,57 @@ paths:
               $ref: "#/components/schemas/AudioChunk"
       responses:
         "200":
-          description: Chunk received and discarded
+          description: Chunk received and forwarded to transcription
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/AudioChunkAck"
+  /transcript/stream:
+    get:
+      operationId: streamTranscript
+      tags: [transcript]
+      summary: Subscribe to live transcript events (SSE)
+      description: >
+        Server-Sent Events endpoint. Returns a stream of TranscriptEvent objects
+        as Deepgram produces partial and final transcript updates. No audio
+        passes through this path — events are transcript text only.
+      parameters:
+        - name: sessionId
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Session identifier matching the audio/chunk sessionId
+      responses:
+        "200":
+          description: SSE stream of transcript events
+          content:
+            text/event-stream:
+              schema:
+                $ref: "#/components/schemas/TranscriptEvent"
+  /transcript/session:
+    delete:
+      operationId: closeTranscriptSession
+      tags: [transcript]
+      summary: Close transcript session and release Deepgram connection
+      parameters:
+        - name: sessionId
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Session closed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  closed:
+                    type: boolean
+                  sessionId:
+                    type: string
 components:
   schemas:
     HealthStatus:
@@ -63,7 +111,8 @@ components:
       description: >
         An ephemeral raw PCM audio chunk. Captured in-memory via
         AVAudioEngine.inputNode.installTap() on iOS or Web Audio API on web.
-        No audio files are written on the client. Server discards immediately.
+        No audio files are written on the client. Server forwards to Deepgram
+        and releases immediately.
       properties:
         sessionId:
           type: string
@@ -110,3 +159,27 @@ components:
       required:
         - received
         - sequenceNumber
+    TranscriptEvent:
+      type: object
+      description: >
+        A transcript event pushed from the server via SSE. Contains either
+        a partial (isFinal=false) or final (isFinal=true) transcript segment.
+        No audio data is included.
+      properties:
+        type:
+          type: string
+          enum: ["connected", "transcript", "error", "end"]
+        sessionId:
+          type: string
+        text:
+          type: string
+          description: Transcript text (present for type=transcript)
+        isFinal:
+          type: boolean
+          description: True when Deepgram has finalized this segment
+        message:
+          type: string
+          description: Error message (present for type=error)
+      required:
+        - type
+        - sessionId

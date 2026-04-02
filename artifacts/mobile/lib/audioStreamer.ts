@@ -21,6 +21,9 @@ export type StreamingStatus = StreamStatus;
 
 export interface StreamerCallbacks {
   onStatusChange: (status: StreamingStatus) => void;
+  /** Fired once when the first chunk arrives — provides the ephemeral session ID.
+   *  Open any per-session connections (e.g. SSE transcript stream) here. */
+  onSessionStart?: (sessionId: string) => void;
   onChunkStreamed: (chunk: AudioChunkData) => void;
   onError: (error: string) => void;
   onMeteringUpdate: (db: number) => void;
@@ -29,6 +32,7 @@ export interface StreamerCallbacks {
 let sessionActive = false;
 let activeCallbacks: StreamerCallbacks | null = null;
 let apiBaseUrl = "";
+let sessionStartFired = false;
 
 export async function startCapture(
   cbs: StreamerCallbacks,
@@ -39,6 +43,7 @@ export async function startCapture(
   activeCallbacks = cbs;
   apiBaseUrl = apiBase;
   sessionActive = true;
+  sessionStartFired = false;
 
   const granted = await EphemeralMic.requestPermission();
   if (!granted) {
@@ -50,6 +55,12 @@ export async function startCapture(
 
   const started = await EphemeralMic.startCapture(
     (chunkEvent: AudioChunkEvent) => {
+      // Fire onSessionStart exactly once with the session's ephemeral ID
+      if (!sessionStartFired) {
+        sessionStartFired = true;
+        activeCallbacks?.onSessionStart?.(chunkEvent.sessionId);
+      }
+
       const chunk: AudioChunkData = {
         sessionId: chunkEvent.sessionId,
         sequenceNumber: chunkEvent.sequenceNumber,
@@ -106,6 +117,7 @@ async function streamChunk(chunk: AudioChunkData): Promise<void> {
 
 export async function stopCapture(): Promise<void> {
   sessionActive = false;
+  sessionStartFired = false;
 
   await EphemeralMic.stopCapture();
 

@@ -1,4 +1,4 @@
-import React, { useState, useRef, useCallback, useEffect } from "react";
+import React, { useState, useRef, useCallback } from "react";
 import {
   View,
   Text,
@@ -10,12 +10,15 @@ import { useColors } from "@/hooks/useColors";
 import { MicButton } from "@/components/MicButton";
 import { WaveformVisualizer } from "@/components/WaveformVisualizer";
 import { StatusBadge } from "@/components/StatusBadge";
+import { TranscriptView } from "@/components/TranscriptView";
 import {
   startCapture,
   stopCapture,
   StreamingStatus,
 } from "@/lib/audioStreamer";
 import { audioBuffer } from "@/lib/audioBuffer";
+import { startStream, stopStream } from "@/lib/transcriptStream";
+import type { TranscriptSegment } from "@/lib/transcriptTypes";
 
 const API_BASE = process.env.EXPO_PUBLIC_DOMAIN
   ? `https://${process.env.EXPO_PUBLIC_DOMAIN}`
@@ -24,26 +27,58 @@ const API_BASE = process.env.EXPO_PUBLIC_DOMAIN
 export default function HomeScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
+
   const [status, setStatus] = useState<StreamingStatus>("idle");
   const [metering, setMetering] = useState<number>(-60);
   const [chunksStreamed, setChunksStreamed] = useState(0);
   const [bufferDurationMs, setBufferDurationMs] = useState(0);
+
+  // Transcript state
+  const [finalSegments, setFinalSegments] = useState<TranscriptSegment[]>([]);
+  const [interimText, setInterimText] = useState("");
+
   const chunksRef = useRef(0);
 
   const isActive = status === "listening" || status === "streaming";
 
   const handlePress = useCallback(async () => {
     if (isActive) {
+      // Stop audio capture then close the SSE + Deepgram session
       await stopCapture();
+      stopStream();
+
       chunksRef.current = 0;
       setChunksStreamed(0);
       setBufferDurationMs(0);
       setMetering(-60);
+      setInterimText("");
+      setFinalSegments([]);
     } else {
       chunksRef.current = 0;
+      setFinalSegments([]);
+      setInterimText("");
+
       await startCapture(
         {
           onStatusChange: (s) => setStatus(s),
+
+          // Fires on the first chunk — sessionId is now known → open SSE
+          onSessionStart: (sessionId) => {
+            startStream(sessionId, API_BASE, (event) => {
+              if (event.type === "transcript" && event.text) {
+                if (event.isFinal) {
+                  setFinalSegments((prev) => [
+                    ...prev,
+                    { text: event.text!, isFinal: true, timestamp: Date.now() },
+                  ]);
+                  setInterimText("");
+                } else {
+                  setInterimText(event.text);
+                }
+              }
+            });
+          },
+
           onChunkStreamed: () => {
             chunksRef.current += 1;
             setChunksStreamed(chunksRef.current);
@@ -83,6 +118,10 @@ export default function HomeScreen() {
 
       <View style={styles.visualizerContainer}>
         <WaveformVisualizer isActive={isActive} metering={metering} />
+      </View>
+
+      <View style={styles.transcriptContainer}>
+        <TranscriptView segments={finalSegments} interimText={interimText} />
       </View>
 
       <View style={styles.center}>
@@ -143,10 +182,15 @@ const styles = StyleSheet.create({
     width: "100%",
     paddingHorizontal: 24,
   },
+  transcriptContainer: {
+    width: "100%",
+    paddingHorizontal: 24,
+    paddingBottom: 8,
+  },
   center: {
     alignItems: "center",
     justifyContent: "center",
-    paddingVertical: 32,
+    paddingVertical: 24,
   },
   footer: {
     alignItems: "center",

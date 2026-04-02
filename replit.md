@@ -48,7 +48,16 @@ Single-screen Expo iOS app implementing Phase 1A of a minimal viable intelligenc
 - iOS native (development build): `EphemeralMicModule.swift` uses `AVAudioEngine.inputNode.installTap()` to receive raw PCM Float32 frames in memory via a callback. No `AVAudioRecorder`, no file I/O.
 - Web / Expo Go preview: Web Audio API `ScriptProcessorNode` — PCM frames accumulated in memory in the browser. No file I/O.
 
-**Streaming**: Base64-encoded PCM Float32LE chunks (~2s) streamed to `POST /api/audio/chunk`. Server logs metadata and discards. Rolling in-memory buffer holds max ~10s.
+**Streaming**: Base64-encoded PCM Float32LE chunks (~2s) streamed to `POST /api/audio/chunk`. Server decodes Float32LE → Int16LE and forwards to Deepgram Streaming WebSocket. Rolling in-memory buffer holds max ~10s.
+
+**Transcription (Phase 1B)**:
+- `POST /api/audio/chunk` → Float32LE→Int16LE conversion → Deepgram WebSocket (nova-2, `mip_opt_out=true`)
+- `GET /api/transcript/stream?sessionId=xxx` → SSE stream of partial/final transcript events
+- `DELETE /api/transcript/session?sessionId=xxx` → explicit session cleanup
+- Session manager: `artifacts/api-server/src/lib/transcriptSession.ts` — per-session Deepgram WS + SSE client registry, idle timeout 15s, audio-buffered while WS connects
+- Mobile SSE client: `artifacts/mobile/lib/transcriptStream.ts` — uses `react-native-sse`
+- Transcript UI: `artifacts/mobile/components/TranscriptView.tsx` — rolling final + italic interim text
+- `DEEPGRAM_API_KEY` required as Replit secret
 
 **Local native module**: `artifacts/mobile/modules/ephemeral-mic/`
 - `ios/EphemeralMicModule.swift` — Swift Expo module using AVAudioEngine
