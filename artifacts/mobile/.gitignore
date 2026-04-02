@@ -9,9 +9,12 @@ dist/
 web-build/
 expo-env.d.ts
 
-# Native
+# Native — generated Xcode/Gradle projects
 ios/
 android/
+# Exception: local Expo modules that live under modules/*/ios/ must be tracked
+!modules/**/ios/
+!modules/**/ios/**
 *.orig.*
 *.jks
 *.p8
