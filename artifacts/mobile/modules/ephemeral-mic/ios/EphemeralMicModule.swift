@@ -146,6 +146,9 @@ public class EphemeralMicModule: Module {
     chunkTimer = nil
     isCapturing = false
 
+    // Capture sampleRate before stopping the engine, while the format is still valid
+    let capturedSampleRate = audioEngine?.inputNode.outputFormat(forBus: 0).sampleRate ?? 44100.0
+
     if let engine = audioEngine {
       engine.inputNode.removeTap(onBus: 0)
       engine.stop()
@@ -157,16 +160,16 @@ public class EphemeralMicModule: Module {
     accumulatedSamples = []
     lock.unlock()
 
-    if !remaining.isEmpty, let engine = audioEngine {
-      let sampleRate = engine.inputNode.outputFormat(forBus: 0).sampleRate
+    // Emit any samples that were accumulated since the last periodic flush
+    if !remaining.isEmpty {
       sendEvent("onAudioChunk", [
         "sessionId": sessionId,
         "sequenceNumber": sequenceNumber,
         "base64Pcm": remaining.withUnsafeBytes { Data($0) }.base64EncodedString(),
-        "sampleRate": Int(sampleRate),
+        "sampleRate": Int(capturedSampleRate),
         "channels": 1,
         "encoding": "pcm_f32le",
-        "durationMs": Double(remaining.count) / sampleRate * 1000.0,
+        "durationMs": Double(remaining.count) / capturedSampleRate * 1000.0,
         "timestamp": Int(Date().timeIntervalSince1970 * 1000)
       ])
       sequenceNumber += 1

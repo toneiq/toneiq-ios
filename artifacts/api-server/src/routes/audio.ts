@@ -1,19 +1,17 @@
 import { Router, type IRouter } from "express";
+import { ReceiveAudioChunkBody } from "@workspace/api-zod";
 
 const router: IRouter = Router();
 
 router.post("/audio/chunk", (req, res) => {
+  const result = ReceiveAudioChunkBody.safeParse(req.body);
+  if (!result.success) {
+    res.status(400).json({ error: "Invalid request body", issues: result.error.issues });
+    return;
+  }
+
   const { sessionId, sequenceNumber, sampleRate, channels, encoding, durationMs, timestamp } =
-    req.body as {
-      sessionId: string;
-      sequenceNumber: number;
-      base64Pcm: string;
-      sampleRate: number;
-      channels: number;
-      encoding: string;
-      durationMs: number;
-      timestamp: number;
-    };
+    result.data;
 
   req.log.info(
     { sessionId, sequenceNumber, sampleRate, channels, encoding, durationMs, timestamp },
@@ -21,7 +19,7 @@ router.post("/audio/chunk", (req, res) => {
   );
 
   // base64Pcm is intentionally not logged — it contains audio data
-  res.json({ received: true, sequenceNumber: sequenceNumber ?? 0 });
+  res.json({ received: true, sequenceNumber });
 });
 
 export default router;
