@@ -28,7 +28,7 @@ export interface MeteringEvent {
   db: number;
 }
 
-export type StreamStatus = "idle" | "listening" | "streaming" | "error";
+export type StreamStatus = "idle" | "requesting" | "listening" | "streaming" | "error";
 
 export interface EphemeralMicInterface {
   requestPermission(): Promise<boolean>;
@@ -118,7 +118,7 @@ function makeWebImpl(): EphemeralMicInterface {
 
     async startCapture(onChunk, onMetering, onStatus, onError) {
       try {
-        onStatus("requesting" as StreamStatus);
+        onStatus("requesting");
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         ctx = new AudioContext();
         source = ctx.createMediaStreamSource(stream);

@@ -2,28 +2,22 @@
  * Audio capture + ephemeral streaming.
  *
  * Delegates to EphemeralMic which provides two file-free capture paths:
- *   • iOS native build: AVAudioEngine.inputNode.installTap() — raw PCM frames
+ *   iOS native build: AVAudioEngine.inputNode.installTap() — raw PCM frames
  *     delivered in memory via a callback. No AVAudioRecorder. No file I/O.
- *   • Web / Expo Go preview: Web Audio API (ScriptProcessorNode) — PCM frames
+ *   Web / Expo Go preview: Web Audio API (ScriptProcessorNode) — PCM frames
  *     captured in-browser memory. No file I/O.
  *
- * What is streamed to the API server:
- *   Base64-encoded PCM Float32LE audio chunks (~2 s, ~44100 samples/s).
- *   The rolling in-memory buffer holds at most ~10 s of chunks in RAM.
- *   On stopCapture() the buffer is cleared immediately.
- *
+ * Streams base64-encoded PCM Float32LE audio chunks (~2 s) to the API server.
+ * Rolling in-memory buffer holds at most ~10 s of chunks in RAM.
+ * On stopCapture() the buffer is cleared immediately.
  * No files written. No AsyncStorage. No DB.
  */
 
-import { EphemeralMic, AudioChunkEvent } from "@/modules/ephemeral-mic";
+import { EphemeralMic, AudioChunkEvent, StreamStatus } from "@/modules/ephemeral-mic";
 import { audioBuffer, AudioChunkData } from "./audioBuffer";
 
-export type StreamingStatus =
-  | "idle"
-  | "requesting"
-  | "listening"
-  | "streaming"
-  | "error";
+// Re-export StreamStatus as StreamingStatus for backwards-compat with screen components
+export type StreamingStatus = StreamStatus;
 
 export interface StreamerCallbacks {
   onStatusChange: (status: StreamingStatus) => void;
@@ -74,7 +68,8 @@ export async function startCapture(
       activeCallbacks?.onMeteringUpdate(db);
     },
     (status) => {
-      activeCallbacks?.onStatusChange(status as StreamingStatus);
+      // status is StreamStatus which equals StreamingStatus — no cast needed
+      activeCallbacks?.onStatusChange(status);
     },
     (msg) => {
       activeCallbacks?.onError(msg);
@@ -114,7 +109,7 @@ export async function stopCapture(): Promise<void> {
 
   await EphemeralMic.stopCapture();
 
-  // Clear the in-memory rolling buffer — ephemeral by design
+  // Clear the in-memory rolling buffer
   audioBuffer.clear();
 
   if (activeCallbacks) {
