@@ -16,24 +16,38 @@ export const HealthCheckResponse = zod.object({
 });
 
 /**
- * Receives a streaming audio chunk, logs receipt, and discards immediately — no persistence.
- * @summary Receive ephemeral audio chunk
+ * Receives a streaming audio metering chunk (dBFS samples), logs receipt, and discards immediately — no persistence of any kind. The client streams metering samples only; no audio files are created.
+
+ * @summary Receive ephemeral audio metering chunk
  */
-export const ReceiveAudioChunkBody = zod.object({
-  sessionId: zod
-    .string()
-    .describe("Ephemeral session identifier (not persisted)"),
-  sequenceNumber: zod.number().describe("Chunk sequence number within session"),
-  durationMs: zod
-    .number()
-    .optional()
-    .describe("Duration of this audio chunk in milliseconds"),
-  sampleRate: zod.number().optional().describe("Audio sample rate in Hz"),
-  base64Data: zod.string().describe("Base64-encoded audio chunk data"),
-  timestamp: zod
-    .number()
-    .describe("Unix timestamp (ms) when chunk was captured"),
-});
+export const ReceiveAudioChunkBody = zod
+  .object({
+    sessionId: zod
+      .string()
+      .describe("Ephemeral session identifier (not persisted)"),
+    sequenceNumber: zod
+      .number()
+      .describe("Chunk sequence number within session"),
+    meteringDb: zod
+      .array(zod.number())
+      .describe(
+        "Array of dBFS metering samples captured at ~10 Hz. Approximately (durationMs \/ 100) samples per chunk.\n",
+      ),
+    durationMs: zod
+      .number()
+      .optional()
+      .describe("Duration of this chunk window in milliseconds"),
+    sampleRate: zod
+      .number()
+      .optional()
+      .describe("Metering sample rate in Hz (samples per second)"),
+    timestamp: zod
+      .number()
+      .describe("Unix timestamp (ms) when chunk was captured"),
+  })
+  .describe(
+    "An ephemeral audio metering chunk. Contains in-memory metering samples (dBFS) collected over a short time window. No audio files are written on the client; this payload is discarded server-side without persistence.\n",
+  );
 
 export const ReceiveAudioChunkResponse = zod.object({
   received: zod.boolean(),

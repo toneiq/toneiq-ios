@@ -104,8 +104,9 @@ export function useHealthCheck<
 }
 
 /**
- * Receives a streaming audio chunk, logs receipt, and discards immediately — no persistence.
- * @summary Receive ephemeral audio chunk
+ * Receives a streaming audio metering chunk (dBFS samples), logs receipt, and discards immediately — no persistence of any kind. The client streams metering samples only; no audio files are created.
+
+ * @summary Receive ephemeral audio metering chunk
  */
 export const getReceiveAudioChunkUrl = () => {
   return `/api/audio/chunk`;
@@ -168,7 +169,7 @@ export type ReceiveAudioChunkMutationBody = BodyType<AudioChunk>;
 export type ReceiveAudioChunkMutationError = ErrorType<unknown>;
 
 /**
- * @summary Receive ephemeral audio chunk
+ * @summary Receive ephemeral audio metering chunk
  */
 export const useReceiveAudioChunk = <
   TError = ErrorType<unknown>,

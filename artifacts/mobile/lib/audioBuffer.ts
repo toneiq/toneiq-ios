@@ -5,16 +5,17 @@
  * All data lives in RAM only. Chunks beyond the 10-second window are dropped.
  * The buffer is fully cleared on stopCapture().
  *
- * ChunkData contains metering samples (dBFS values at 10 Hz) — never raw PCM
- * files or file URIs. This is the signal the intelligence pipeline consumes.
+ * ChunkData contains metering samples (dBFS values at 10 Hz) — no audio files,
+ * no file URIs, no raw PCM data written anywhere.
  */
 
 export interface AudioChunkData {
   sessionId: string;
   sequenceNumber: number;
-  /** JSON-encoded number[] of dBFS metering samples (one per 100 ms). */
-  base64Data: string;
+  /** Array of dBFS metering samples (one per ~100 ms, i.e. 10 Hz). */
+  meteringDb: number[];
   durationMs: number;
+  /** Metering sample rate in Hz (samples per second). */
   sampleRate: number;
   timestamp: number;
 }

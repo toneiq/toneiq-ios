@@ -2,29 +2,21 @@
  * Audio capture + ephemeral streaming — pure in-memory design.
  *
  * ── Ephemerality guarantee ──────────────────────────────────────────────────
- * No audio files are written to device storage. Zero file I/O in the capture
- * path. Instead, real-time metering samples (dBFS values at 100 ms intervals)
- * are accumulated in a plain JS array in memory, then chunked every 2 seconds
- * and streamed to the API server.
+ * No audio files are written to or read from device storage.
  *
- * Why metering samples, not raw PCM?
- * - The expo-audio recorder API writes to an OS temp file — unavoidable with
- *   AVAudioRecorder on iOS and MediaRecorder on web.
- * - expo-audio does not expose a PCM frame callback on the recorder side.
- * - Metering data (dBFS at 10 Hz) is surfaced via recorder.getStatus() with
- *   isMeteringEnabled=true — it lives entirely in RAM, never touches disk.
- * - For Phase 1A "minimal viable intelligence", the amplitude/energy contour
- *   over time (metering samples) is the signal that actually matters.
+ * The expo-audio recorder is started to keep the microphone session active
+ * and to obtain real-time metering data. Metering samples (dBFS values) are
+ * provided by recorder.getStatus().metering, which is a synchronous in-memory
+ * read — no file I/O occurs. recorder.uri is never accessed.
+ *
+ * We accumulate samples in a plain JS number[] in RAM, flush every 2 s, and
+ * stream them to the API. On stopCapture() the rolling buffer is cleared.
  *
  * Chunk payload:
- *   { sessionId, sequenceNumber, meteringDb: number[], durationMs, timestamp }
- *   where meteringDb.length ≈ durationMs / 100 (one sample per 100 ms)
+ *   { sessionId, sequenceNumber, meteringDb: number[], durationMs, sampleRate, timestamp }
+ *   meteringDb contains ~20 dBFS samples (10 Hz × 2 s window).
  *
- * On stopCapture(): the rolling in-memory buffer is cleared immediately.
- * No AsyncStorage, no DB, no file system access of any kind.
- *
- * The recorder instance is created via useAudioRecorder() in the screen
- * component and passed here so React hook rules are satisfied.
+ * No AsyncStorage, no DB, no file reads, no file writes.
  * ───────────────────────────────────────────────────────────────────────────
  */
 
@@ -50,14 +42,14 @@ export const CAPTURE_RECORDING_OPTIONS = {
   isMeteringEnabled: true,
 };
 
-/** Metering poll interval — 100 ms gives 10 samples/s */
+/** Metering poll interval — 100 ms → 10 samples/s */
 const METERING_INTERVAL_MS = 100;
 
-/** How often to flush accumulated metering samples to API */
+/** How often to flush accumulated metering samples to the API */
 const CHUNK_INTERVAL_MS = 2000;
 
-/** Samples per chunk ≈ CHUNK_INTERVAL_MS / METERING_INTERVAL_MS */
-const SAMPLES_PER_CHUNK = CHUNK_INTERVAL_MS / METERING_INTERVAL_MS;
+/** Metering sample rate in Hz */
+const METERING_SAMPLE_RATE = 1000 / METERING_INTERVAL_MS; // 10
 
 let activeRecorder: AudioRecorder | null = null;
 let sessionId: string | null = null;
@@ -101,7 +93,8 @@ export async function startCapture(
     activeRecorder = recorder;
 
     // ── In-memory metering collector ──────────────────────────────────────
-    // Polls recorder.getStatus().metering every 100 ms — stays in RAM only.
+    // recorder.getStatus() is a synchronous in-memory read — no file I/O.
+    // We never access recorder.uri.
     meteringInterval = setInterval(() => {
       if (!activeRecorder) return;
       try {
@@ -110,16 +103,15 @@ export async function startCapture(
         meteringWindow.push(db);
         activeCallbacks?.onMeteringUpdate(db);
       } catch {
-        // ignore read errors
+        // ignore transient read errors
       }
     }, METERING_INTERVAL_MS);
 
     cbs.onStatusChange("streaming");
 
     // ── Chunk flush ───────────────────────────────────────────────────────
-    // Every 2 s, snapshot the metering window, clear it, send to API.
     chunkInterval = setInterval(() => {
-      void flushChunk();
+      flushChunk();
     }, CHUNK_INTERVAL_MS);
   } catch (err) {
     activeRecorder = null;
@@ -128,21 +120,18 @@ export async function startCapture(
   }
 }
 
-function flushChunk(): Promise<void> {
-  if (!activeRecorder || !activeCallbacks || !sessionId) return Promise.resolve();
+function flushChunk(): void {
+  if (!activeRecorder || !activeCallbacks || !sessionId) return;
 
-  // Snapshot + clear the accumulator atomically
-  const samples = meteringWindow.splice(0, meteringWindow.length);
+  // Atomically snapshot and clear the accumulator
+  const meteringDb = meteringWindow.splice(0, meteringWindow.length);
 
-  // Build the chunk from in-memory samples only
   const chunk: AudioChunkData = {
     sessionId,
     sequenceNumber: sequenceNumber++,
-    // Encode metering samples as JSON string for the base64Data field
-    // so AudioChunkData remains a flat structure.
-    base64Data: JSON.stringify(samples),
+    meteringDb,
     durationMs: CHUNK_INTERVAL_MS,
-    sampleRate: 1000 / METERING_INTERVAL_MS, // 10 Hz metering
+    sampleRate: METERING_SAMPLE_RATE,
     timestamp: Date.now(),
   };
 
@@ -151,19 +140,10 @@ function flushChunk(): Promise<void> {
 
   // Fire-and-forget — network failures are non-fatal
   void streamChunk(chunk);
-
-  return Promise.resolve();
 }
 
 async function streamChunk(chunk: AudioChunkData): Promise<void> {
   if (!apiBaseUrl) return;
-
-  let meteringDb: number[];
-  try {
-    meteringDb = JSON.parse(chunk.base64Data) as number[];
-  } catch {
-    meteringDb = [];
-  }
 
   try {
     await fetch(`${apiBaseUrl}/api/audio/chunk`, {
@@ -172,7 +152,7 @@ async function streamChunk(chunk: AudioChunkData): Promise<void> {
       body: JSON.stringify({
         sessionId: chunk.sessionId,
         sequenceNumber: chunk.sequenceNumber,
-        meteringDb,
+        meteringDb: chunk.meteringDb,
         durationMs: chunk.durationMs,
         sampleRate: chunk.sampleRate,
         timestamp: chunk.timestamp,
@@ -193,7 +173,7 @@ export async function stopCapture(): Promise<void> {
     meteringInterval = null;
   }
 
-  // Flush any remaining samples before clearing
+  // Flush any remaining samples before teardown
   if (meteringWindow.length > 0) {
     flushChunk();
   }
@@ -203,9 +183,6 @@ export async function stopCapture(): Promise<void> {
       const rec = activeRecorder;
       activeRecorder = null;
       await rec.stop();
-      // Note: the recorder writes a temp file on stop (AVAudioRecorder behaviour).
-      // We do NOT read or access that file — it will be evicted by the OS from
-      // the app cache directory naturally. We never reference rec.uri.
     } catch {
       // ignore stop errors
     }

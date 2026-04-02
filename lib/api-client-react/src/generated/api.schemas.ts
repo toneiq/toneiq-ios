@@ -9,17 +9,22 @@ export interface HealthStatus {
   status: string;
 }
 
+/**
+ * An ephemeral audio metering chunk. Contains in-memory metering samples (dBFS) collected over a short time window. No audio files are written on the client; this payload is discarded server-side without persistence.
+
+ */
 export interface AudioChunk {
   /** Ephemeral session identifier (not persisted) */
   sessionId: string;
   /** Chunk sequence number within session */
   sequenceNumber: number;
-  /** Duration of this audio chunk in milliseconds */
+  /** Array of dBFS metering samples captured at ~10 Hz. Approximately (durationMs / 100) samples per chunk.
+   */
+  meteringDb: number[];
+  /** Duration of this chunk window in milliseconds */
   durationMs?: number;
-  /** Audio sample rate in Hz */
+  /** Metering sample rate in Hz (samples per second) */
   sampleRate?: number;
-  /** Base64-encoded audio chunk data */
-  base64Data: string;
   /** Unix timestamp (ms) when chunk was captured */
   timestamp: number;
 }

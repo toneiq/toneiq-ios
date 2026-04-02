@@ -30,8 +30,11 @@ paths:
     post:
       operationId: receiveAudioChunk
       tags: [audio]
-      summary: Receive ephemeral audio chunk
-      description: Receives a streaming audio chunk, logs receipt, and discards immediately — no persistence.
+      summary: Receive ephemeral audio metering chunk
+      description: >
+        Receives a streaming audio metering chunk (dBFS samples), logs receipt,
+        and discards immediately — no persistence of any kind.
+        The client streams metering samples only; no audio files are created.
       requestBody:
         required: true
         content:
@@ -56,6 +59,10 @@ components:
         - status
     AudioChunk:
       type: object
+      description: >
+        An ephemeral audio metering chunk. Contains in-memory metering samples
+        (dBFS) collected over a short time window. No audio files are written
+        on the client; this payload is discarded server-side without persistence.
       properties:
         sessionId:
           type: string
@@ -63,22 +70,26 @@ components:
         sequenceNumber:
           type: integer
           description: Chunk sequence number within session
+        meteringDb:
+          type: array
+          items:
+            type: number
+          description: >
+            Array of dBFS metering samples captured at ~10 Hz.
+            Approximately (durationMs / 100) samples per chunk.
         durationMs:
           type: number
-          description: Duration of this audio chunk in milliseconds
+          description: Duration of this chunk window in milliseconds
         sampleRate:
-          type: integer
-          description: Audio sample rate in Hz
-        base64Data:
-          type: string
-          description: Base64-encoded audio chunk data
+          type: number
+          description: Metering sample rate in Hz (samples per second)
         timestamp:
           type: integer
           description: Unix timestamp (ms) when chunk was captured
       required:
         - sessionId
         - sequenceNumber
-        - base64Data
+        - meteringDb
         - timestamp
     AudioChunkAck:
       type: object
