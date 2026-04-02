@@ -1,0 +1,89 @@
+We need to verify that Phase 1A was built correctly. Do not give me a general summary. I need a technical validation report with evidence.
+
+Please confirm and demonstrate all of the following:
+
+1. Live microphone capture is working in the native iOS app.
+
+* Show the exact capture path used.
+* Confirm whether audio is being captured through AVAudioEngine / AVAudioSession or another method.
+* Show where microphone permissions are requested and handled.
+
+2. Audio is handled through an in-memory rolling buffer only.
+
+* Show the exact file(s), class(es), and function(s) where the ring buffer / rolling buffer is implemented.
+* Confirm the configured buffer length in seconds.
+* Confirm whether the buffer continuously overwrites old audio.
+* Confirm whether any raw audio is ever written to disk locally.
+
+3. Raw audio is streamed in small chunks for real-time processing.
+
+* Show the exact chunk size and transmission interval.
+* Show the code path that sends audio chunks to the backend.
+* Confirm the transport used (WebSocket, HTTP streaming, etc.).
+* Confirm whether transmission is near real time.
+
+4. Raw audio is not persistently stored anywhere.
+
+* Confirm whether raw audio is written to:
+
+  * local files
+  * cache
+  * temp directories
+  * logs
+  * cloud storage
+  * backend queue storage
+* If any raw audio is stored anywhere, identify exactly where and why.
+
+5. Structured outputs only are retained.
+
+* Show the exact schema of what is stored after processing.
+* Confirm that only derived artifacts are persisted, such as transcript segments, timestamps, and analytics fields.
+* Show the code path where structured outputs are saved.
+
+6. Ephemeral deletion behavior is actually implemented.
+
+* Show the exact cleanup logic for:
+
+  * session stop
+  * session end
+  * app backgrounding if applicable
+  * app termination / restart handling if applicable
+* Confirm how the rolling buffer is cleared from memory.
+* Confirm that no recoverable raw audio remains after cleanup.
+
+7. Real-time transcript flow is working.
+
+* Demonstrate that live audio can be captured, sent, processed, and returned as partial or final transcript updates.
+* Show the event flow from microphone input to transcript UI update.
+* Show a real test run with timestamps.
+
+8. Basic tone / analytics pipeline is working if implemented.
+
+* Show whether tone scoring is live or post-processed.
+* Show the event schema for returned analytics.
+* Show one example payload.
+
+9. Failure and reconnect behavior.
+
+* Explain what happens if connectivity drops mid-session.
+* Confirm whether audio is queued, dropped, retried, or stored temporarily.
+* Identify whether this behavior violates the ephemeral architecture.
+
+10. Produce evidence, not claims.
+    For each section above, provide:
+
+* the relevant source files
+* code snippets
+* architecture explanation
+* one real test result
+* any known gaps or non-compliant behavior
+
+Then give me a final status table with only these labels for each requirement:
+
+* PASS
+* PARTIAL
+* FAIL
+
+Final required section:
+“Phase 1A Gaps That Must Be Fixed Before We Can Call This Ephemeral”
+List every issue that still prevents this from being a true rolling-buffer, structured-retention-only system.

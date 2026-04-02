@@ -8,3 +8,23 @@
 export interface HealthStatus {
   status: string;
 }
+
+export interface AudioChunk {
+  /** Ephemeral session identifier (not persisted) */
+  sessionId: string;
+  /** Chunk sequence number within session */
+  sequenceNumber: number;
+  /** Duration of this audio chunk in milliseconds */
+  durationMs?: number;
+  /** Audio sample rate in Hz */
+  sampleRate?: number;
+  /** Base64-encoded audio chunk data */
+  base64Data: string;
+  /** Unix timestamp (ms) when chunk was captured */
+  timestamp: number;
+}
+
+export interface AudioChunkAck {
+  received: boolean;
+  sequenceNumber: number;
+}

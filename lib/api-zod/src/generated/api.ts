@@ -14,3 +14,28 @@ import * as zod from "zod";
 export const HealthCheckResponse = zod.object({
   status: zod.string(),
 });
+
+/**
+ * Receives a streaming audio chunk, logs receipt, and discards immediately — no persistence.
+ * @summary Receive ephemeral audio chunk
+ */
+export const ReceiveAudioChunkBody = zod.object({
+  sessionId: zod
+    .string()
+    .describe("Ephemeral session identifier (not persisted)"),
+  sequenceNumber: zod.number().describe("Chunk sequence number within session"),
+  durationMs: zod
+    .number()
+    .optional()
+    .describe("Duration of this audio chunk in milliseconds"),
+  sampleRate: zod.number().optional().describe("Audio sample rate in Hz"),
+  base64Data: zod.string().describe("Base64-encoded audio chunk data"),
+  timestamp: zod
+    .number()
+    .describe("Unix timestamp (ms) when chunk was captured"),
+});
+
+export const ReceiveAudioChunkResponse = zod.object({
+  received: zod.boolean(),
+  sequenceNumber: zod.number(),
+});

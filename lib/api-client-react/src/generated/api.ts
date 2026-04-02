@@ -5,18 +5,21 @@
  * API specification
  * OpenAPI spec version: 0.1.0
  */
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import type {
+  MutationFunction,
   QueryFunction,
   QueryKey,
+  UseMutationOptions,
+  UseMutationResult,
   UseQueryOptions,
   UseQueryResult,
 } from "@tanstack/react-query";
 
-import type { HealthStatus } from "./api.schemas";
+import type { AudioChunk, AudioChunkAck, HealthStatus } from "./api.schemas";
 
 import { customFetch } from "../custom-fetch";
-import type { ErrorType } from "../custom-fetch";
+import type { ErrorType, BodyType } from "../custom-fetch";
 
 type AwaitedInput<T> = PromiseLike<T> | T;
 
@@ -99,3 +102,90 @@ export function useHealthCheck<
 
   return { ...query, queryKey: queryOptions.queryKey };
 }
+
+/**
+ * Receives a streaming audio chunk, logs receipt, and discards immediately — no persistence.
+ * @summary Receive ephemeral audio chunk
+ */
+export const getReceiveAudioChunkUrl = () => {
+  return `/api/audio/chunk`;
+};
+
+export const receiveAudioChunk = async (
+  audioChunk: AudioChunk,
+  options?: RequestInit,
+): Promise<AudioChunkAck> => {
+  return customFetch<AudioChunkAck>(getReceiveAudioChunkUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(audioChunk),
+  });
+};
+
+export const getReceiveAudioChunkMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof receiveAudioChunk>>,
+    TError,
+    { data: BodyType<AudioChunk> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof receiveAudioChunk>>,
+  TError,
+  { data: BodyType<AudioChunk> },
+  TContext
+> => {
+  const mutationKey = ["receiveAudioChunk"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof receiveAudioChunk>>,
+    { data: BodyType<AudioChunk> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return receiveAudioChunk(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type ReceiveAudioChunkMutationResult = NonNullable<
+  Awaited<ReturnType<typeof receiveAudioChunk>>
+>;
+export type ReceiveAudioChunkMutationBody = BodyType<AudioChunk>;
+export type ReceiveAudioChunkMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Receive ephemeral audio chunk
+ */
+export const useReceiveAudioChunk = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof receiveAudioChunk>>,
+    TError,
+    { data: BodyType<AudioChunk> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof receiveAudioChunk>>,
+  TError,
+  { data: BodyType<AudioChunk> },
+  TContext
+> => {
+  return useMutation(getReceiveAudioChunkMutationOptions(options));
+};

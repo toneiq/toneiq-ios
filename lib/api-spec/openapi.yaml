@@ -10,6 +10,8 @@ servers:
 tags:
   - name: health
     description: Health operations
+  - name: audio
+    description: Ephemeral audio streaming (no persistence)
 paths:
   /healthz:
     get:
@@ -24,6 +26,25 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+  /audio/chunk:
+    post:
+      operationId: receiveAudioChunk
+      tags: [audio]
+      summary: Receive ephemeral audio chunk
+      description: Receives a streaming audio chunk, logs receipt, and discards immediately — no persistence.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AudioChunk"
+      responses:
+        "200":
+          description: Chunk received and discarded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AudioChunkAck"
 components:
   schemas:
     HealthStatus:
@@ -33,4 +54,39 @@ components:
           type: string
       required:
         - status
-
+    AudioChunk:
+      type: object
+      properties:
+        sessionId:
+          type: string
+          description: Ephemeral session identifier (not persisted)
+        sequenceNumber:
+          type: integer
+          description: Chunk sequence number within session
+        durationMs:
+          type: number
+          description: Duration of this audio chunk in milliseconds
+        sampleRate:
+          type: integer
+          description: Audio sample rate in Hz
+        base64Data:
+          type: string
+          description: Base64-encoded audio chunk data
+        timestamp:
+          type: integer
+          description: Unix timestamp (ms) when chunk was captured
+      required:
+        - sessionId
+        - sequenceNumber
+        - base64Data
+        - timestamp
+    AudioChunkAck:
+      type: object
+      properties:
+        received:
+          type: boolean
+        sequenceNumber:
+          type: integer
+      required:
+        - received
+        - sequenceNumber
