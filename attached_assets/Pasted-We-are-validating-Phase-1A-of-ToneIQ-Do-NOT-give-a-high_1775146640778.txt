@@ -1,0 +1,191 @@
+We are validating Phase 1A of ToneIQ. Do NOT give a high-level explanation. Provide a technical validation report with code references and proof.
+
+This system must implement:
+
+* Live mic capture
+* In-memory rolling buffer (ring buffer)
+* Real-time streaming
+* NO persistent raw audio storage anywhere
+* ONLY structured outputs retained
+
+If anything below is not fully implemented, explicitly mark it as FAIL.
+
+---
+
+## SECTION 1 — AUDIO CAPTURE
+
+1. Show the exact files/classes handling microphone input.
+2. Confirm AVAudioEngine / AVAudioSession usage.
+3. Show where mic permissions are requested and handled.
+4. Show how audio buffers are produced (frame size, sample rate).
+
+---
+
+## SECTION 2 — ROLLING BUFFER (CRITICAL)
+
+1. Show the exact implementation of the ring buffer / rolling buffer.
+2. Confirm:
+
+   * buffer exists ONLY in memory (not disk)
+   * buffer length in seconds (e.g. 60–90s)
+   * buffer continuously overwrites old audio
+3. Show the exact code where overwrite happens.
+4. Confirm NO use of:
+
+   * AVAudioRecorder
+   * file-based audio storage
+
+---
+
+## SECTION 3 — STREAMING PIPELINE
+
+1. Show how audio chunks are created.
+2. Show chunk size (ms or bytes).
+3. Show transmission interval (how often chunks are sent).
+4. Show transport method:
+
+   * WebSocket / HTTP streaming / other
+5. Show exact function sending audio to backend.
+
+---
+
+## SECTION 4 — RAW AUDIO STORAGE AUDIT (CRITICAL)
+
+Search entire codebase and report ALL matches for:
+
+* ".m4a"
+* ".wav"
+* AVAudioRecorder
+* FileManager
+* /tmp
+* /Documents
+* /Library/Caches
+* any blob/file writes
+
+For EACH match:
+
+* show file path
+* show code snippet
+* explain whether it stores raw audio
+
+Then answer clearly:
+Is raw audio EVER written to disk locally? (YES/NO)
+
+---
+
+## SECTION 5 — BACKEND STORAGE AUDIT (CRITICAL)
+
+Explain EXACTLY what happens to audio after it leaves the device.
+
+Answer ALL:
+
+1. Is raw audio stored in:
+
+   * server temp files?
+   * queues?
+   * logs?
+   * cloud storage (S3, etc)?
+2. Is audio retained after processing?
+3. Is any provider storing audio (even temporarily)?
+
+Final answer required:
+Is raw audio EVER persisted server-side? (YES/NO)
+
+---
+
+## SECTION 6 — EPHEMERAL BEHAVIOR
+
+Show EXACT cleanup logic for:
+
+* session stop
+* session end
+* app termination
+* buffer reset
+
+Show code that:
+
+* clears memory buffers
+* ensures audio cannot be recovered
+
+Answer:
+After a session ends, can ANY raw audio be recovered? (YES/NO)
+
+---
+
+## SECTION 7 — STRUCTURED DATA ONLY
+
+Show EXACT schema of stored data.
+
+Example expected format:
+
+* transcript segments
+* timestamps
+* tone metrics
+* metadata
+
+Show:
+
+* where this is saved
+* confirm NO raw audio is included
+
+---
+
+## SECTION 8 — LIVE PIPELINE PROOF
+
+Trace ONE sentence end-to-end:
+
+1. mic capture started
+2. audio enters rolling buffer
+3. chunk streamed
+4. backend processes
+5. transcript returned
+6. transcript displayed
+
+Include timestamps and logs.
+
+---
+
+## SECTION 9 — FAILURE HANDLING
+
+Explain EXACTLY what happens if:
+
+* network drops mid-session
+
+Answer:
+
+* is audio buffered?
+* is it dropped?
+* is it stored temporarily?
+
+Confirm whether this violates ephemerality.
+
+---
+
+## SECTION 10 — FINAL STATUS TABLE
+
+For each section above, output ONLY:
+
+* PASS
+* PARTIAL
+* FAIL
+
+---
+
+## SECTION 11 — CRITICAL GAPS
+
+List ALL reasons this system is NOT truly:
+“rolling buffer + ephemeral processing + structured retention only”
+
+Be explicit and technical.
+
+---
+
+## FINAL INSTRUCTIONS
+
+Do NOT say “the architecture supports this.”
+
+State ONLY what is implemented RIGHT NOW in code.
+
+If ephemerality is incomplete, clearly say:
+“Ephemeral processing is NOT fully implemented yet”
+and explain why.
