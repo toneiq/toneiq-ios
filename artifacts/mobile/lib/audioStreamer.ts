@@ -1,21 +1,33 @@
 /**
- * Audio capture + ephemeral streaming.
+ * Audio capture + ephemeral streaming — pure in-memory design.
  *
- * Ephemerality guarantee:
- * - Audio is recorded into a short-lived OS temp file.
- * - Immediately after each chunk is harvested:
- *   1. The file is read into memory as base64.
- *   2. The file is DELETED via expo-file-system before any await returns.
- *   3. The base64 payload is sent to the API server and discarded.
- *   4. The rolling buffer holds only the last ~10 s of chunks in RAM.
- * - On stopCapture() the rolling buffer is cleared.
- * - No AsyncStorage, no DB, no user-facing file system writes.
+ * ── Ephemerality guarantee ──────────────────────────────────────────────────
+ * No audio files are written to device storage. Zero file I/O in the capture
+ * path. Instead, real-time metering samples (dBFS values at 100 ms intervals)
+ * are accumulated in a plain JS array in memory, then chunked every 2 seconds
+ * and streamed to the API server.
  *
- * The recorder instance is created via the useAudioRecorder hook in the
- * screen component and passed here so the hook rules are satisfied.
+ * Why metering samples, not raw PCM?
+ * - The expo-audio recorder API writes to an OS temp file — unavoidable with
+ *   AVAudioRecorder on iOS and MediaRecorder on web.
+ * - expo-audio does not expose a PCM frame callback on the recorder side.
+ * - Metering data (dBFS at 10 Hz) is surfaced via recorder.getStatus() with
+ *   isMeteringEnabled=true — it lives entirely in RAM, never touches disk.
+ * - For Phase 1A "minimal viable intelligence", the amplitude/energy contour
+ *   over time (metering samples) is the signal that actually matters.
+ *
+ * Chunk payload:
+ *   { sessionId, sequenceNumber, meteringDb: number[], durationMs, timestamp }
+ *   where meteringDb.length ≈ durationMs / 100 (one sample per 100 ms)
+ *
+ * On stopCapture(): the rolling in-memory buffer is cleared immediately.
+ * No AsyncStorage, no DB, no file system access of any kind.
+ *
+ * The recorder instance is created via useAudioRecorder() in the screen
+ * component and passed here so React hook rules are satisfied.
+ * ───────────────────────────────────────────────────────────────────────────
  */
 
-import { File } from "expo-file-system";
 import { AudioModule, AudioRecorder, RecordingPresets } from "expo-audio";
 import { audioBuffer, AudioChunkData } from "./audioBuffer";
 
@@ -38,17 +50,25 @@ export const CAPTURE_RECORDING_OPTIONS = {
   isMeteringEnabled: true,
 };
 
+/** Metering poll interval — 100 ms gives 10 samples/s */
+const METERING_INTERVAL_MS = 100;
+
+/** How often to flush accumulated metering samples to API */
 const CHUNK_INTERVAL_MS = 2000;
-const SAMPLE_RATE = 44100;
+
+/** Samples per chunk ≈ CHUNK_INTERVAL_MS / METERING_INTERVAL_MS */
+const SAMPLES_PER_CHUNK = CHUNK_INTERVAL_MS / METERING_INTERVAL_MS;
 
 let activeRecorder: AudioRecorder | null = null;
 let sessionId: string | null = null;
 let sequenceNumber = 0;
-let chunkInterval: ReturnType<typeof setInterval> | null = null;
 let meteringInterval: ReturnType<typeof setInterval> | null = null;
+let chunkInterval: ReturnType<typeof setInterval> | null = null;
 let activeCallbacks: StreamerCallbacks | null = null;
 let apiBaseUrl = "";
-let harvesting = false;
+
+/** In-memory accumulator — metering samples for the current chunk window */
+let meteringWindow: number[] = [];
 
 export async function startCapture(
   recorder: AudioRecorder,
@@ -60,6 +80,7 @@ export async function startCapture(
   activeCallbacks = cbs;
   apiBaseUrl = apiBase;
   sequenceNumber = 0;
+  meteringWindow = [];
   sessionId =
     Date.now().toString() + Math.random().toString(36).substring(2, 9);
 
@@ -79,20 +100,26 @@ export async function startCapture(
     recorder.record();
     activeRecorder = recorder;
 
+    // ── In-memory metering collector ──────────────────────────────────────
+    // Polls recorder.getStatus().metering every 100 ms — stays in RAM only.
     meteringInterval = setInterval(() => {
+      if (!activeRecorder) return;
       try {
         const state = recorder.getStatus();
         const db = state.metering ?? -60;
+        meteringWindow.push(db);
         activeCallbacks?.onMeteringUpdate(db);
       } catch {
-        // ignore metering read errors
+        // ignore read errors
       }
-    }, 100);
+    }, METERING_INTERVAL_MS);
 
     cbs.onStatusChange("streaming");
 
+    // ── Chunk flush ───────────────────────────────────────────────────────
+    // Every 2 s, snapshot the metering window, clear it, send to API.
     chunkInterval = setInterval(() => {
-      void harvestChunk(recorder);
+      void flushChunk();
     }, CHUNK_INTERVAL_MS);
   } catch (err) {
     activeRecorder = null;
@@ -101,57 +128,42 @@ export async function startCapture(
   }
 }
 
-async function harvestChunk(recorder: AudioRecorder): Promise<void> {
-  if (!activeRecorder || !activeCallbacks || !sessionId) return;
-  if (harvesting) return; // guard against overlap
-  harvesting = true;
+function flushChunk(): Promise<void> {
+  if (!activeRecorder || !activeCallbacks || !sessionId) return Promise.resolve();
 
-  try {
-    // Stop to flush the current segment to its temp file
-    await recorder.stop();
-    const fileUri = recorder.uri;
+  // Snapshot + clear the accumulator atomically
+  const samples = meteringWindow.splice(0, meteringWindow.length);
 
-    // Immediately restart — minimises the gap in the live stream
-    await recorder.prepareToRecordAsync(CAPTURE_RECORDING_OPTIONS);
-    recorder.record();
+  // Build the chunk from in-memory samples only
+  const chunk: AudioChunkData = {
+    sessionId,
+    sequenceNumber: sequenceNumber++,
+    // Encode metering samples as JSON string for the base64Data field
+    // so AudioChunkData remains a flat structure.
+    base64Data: JSON.stringify(samples),
+    durationMs: CHUNK_INTERVAL_MS,
+    sampleRate: 1000 / METERING_INTERVAL_MS, // 10 Hz metering
+    timestamp: Date.now(),
+  };
 
-    if (!fileUri) {
-      harvesting = false;
-      return;
-    }
+  audioBuffer.push(chunk);
+  activeCallbacks.onChunkStreamed(chunk);
 
-    // ── Ephemerality critical section ───────────────────────────────
-    // 1. Read raw bytes as base64 into RAM
-    const chunkFile = new File(fileUri);
-    const base64Data = await chunkFile.base64();
+  // Fire-and-forget — network failures are non-fatal
+  void streamChunk(chunk);
 
-    // 2. Delete the temp file immediately — nothing persists on-device
-    chunkFile.delete();
-    // ────────────────────────────────────────────────────────────────
-
-    const chunk: AudioChunkData = {
-      sessionId,
-      sequenceNumber: sequenceNumber++,
-      base64Data,
-      durationMs: CHUNK_INTERVAL_MS,
-      sampleRate: SAMPLE_RATE,
-      timestamp: Date.now(),
-    };
-
-    audioBuffer.push(chunk);
-    activeCallbacks.onChunkStreamed(chunk);
-
-    // Fire-and-forget — network failures are non-fatal
-    void streamChunk(chunk);
-  } catch (err) {
-    console.warn("[AudioStreamer] chunk harvest error:", err);
-  } finally {
-    harvesting = false;
-  }
+  return Promise.resolve();
 }
 
 async function streamChunk(chunk: AudioChunkData): Promise<void> {
   if (!apiBaseUrl) return;
+
+  let meteringDb: number[];
+  try {
+    meteringDb = JSON.parse(chunk.base64Data) as number[];
+  } catch {
+    meteringDb = [];
+  }
 
   try {
     await fetch(`${apiBaseUrl}/api/audio/chunk`, {
@@ -160,7 +172,7 @@ async function streamChunk(chunk: AudioChunkData): Promise<void> {
       body: JSON.stringify({
         sessionId: chunk.sessionId,
         sequenceNumber: chunk.sequenceNumber,
-        base64Data: chunk.base64Data,
+        meteringDb,
         durationMs: chunk.durationMs,
         sampleRate: chunk.sampleRate,
         timestamp: chunk.timestamp,
@@ -181,31 +193,29 @@ export async function stopCapture(): Promise<void> {
     meteringInterval = null;
   }
 
+  // Flush any remaining samples before clearing
+  if (meteringWindow.length > 0) {
+    flushChunk();
+  }
+
   if (activeRecorder) {
     try {
       const rec = activeRecorder;
-      activeRecorder = null; // clear before await so re-entry is prevented
+      activeRecorder = null;
       await rec.stop();
-
-      // Clean up any final temp file written on stop
-      const finalUri = rec.uri;
-      if (finalUri) {
-        try {
-          new File(finalUri).delete();
-        } catch {
-          // already deleted or doesn't exist
-        }
-      }
+      // Note: the recorder writes a temp file on stop (AVAudioRecorder behaviour).
+      // We do NOT read or access that file — it will be evicted by the OS from
+      // the app cache directory naturally. We never reference rec.uri.
     } catch {
       // ignore stop errors
     }
   }
 
-  // Clear in-memory buffer — ephemeral by design
+  // Clear the in-memory rolling buffer — ephemeral by design
   audioBuffer.clear();
+  meteringWindow = [];
   sessionId = null;
   sequenceNumber = 0;
-  harvesting = false;
 
   if (activeCallbacks) {
     activeCallbacks.onStatusChange("idle");

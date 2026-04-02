@@ -1,13 +1,18 @@
 /**
  * In-memory rolling audio buffer.
  *
- * Ephemerality guarantee: no writes to disk, no AsyncStorage.
- * Chunks beyond the window are dropped immediately.
+ * Ephemerality guarantee: no writes to disk, no AsyncStorage, no file system.
+ * All data lives in RAM only. Chunks beyond the 10-second window are dropped.
+ * The buffer is fully cleared on stopCapture().
+ *
+ * ChunkData contains metering samples (dBFS values at 10 Hz) — never raw PCM
+ * files or file URIs. This is the signal the intelligence pipeline consumes.
  */
 
 export interface AudioChunkData {
   sessionId: string;
   sequenceNumber: number;
+  /** JSON-encoded number[] of dBFS metering samples (one per 100 ms). */
   base64Data: string;
   durationMs: number;
   sampleRate: number;

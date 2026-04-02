@@ -56,7 +56,6 @@
     "zod-validation-error": "^3.4.0"
   },
   "dependencies": {
-    "expo-audio": "^1.1.1",
-    "expo-file-system": "^19.0.21"
+    "expo-audio": "^1.1.1"
   }
 }
