@@ -1,19 +1,19 @@
 /**
- * EphemeralMic — JavaScript interface for in-memory PCM microphone capture.
+ * EphemeralMic — JavaScript bridge for in-memory PCM microphone capture.
  *
  * iOS native development build:
- *   Uses EphemeralMicModule (AVAudioEngine.inputNode.installTap) for true
- *   file-free PCM capture. No AVAudioRecorder. No disk I/O.
+ *   EphemeralMicModule.swift (AVAudioEngine.inputNode.installTap) captures raw
+ *   PCM Float32 frames in memory. No AVAudioRecorder. No disk I/O.
  *
- * Web / Expo Go preview fallback:
- *   Uses Web Audio API (ScriptProcessorNode) when running in a browser context.
- *   NOT valid for native iOS runtime — native iOS will fail explicitly if the
- *   native module is unavailable (see makeNativeImpl guard below).
+ * Web / Expo Go web preview:
+ *   Web Audio API (ScriptProcessorNode) — also in-memory, no file I/O.
+ *   NOT suitable for native iOS runtime — see ios hard-fail guard below.
  *
  * Nothing is written to device storage in either path.
  */
 
 import { Platform } from "react-native";
+import { EventSubscription } from "expo-modules-core";
 
 export interface AudioChunkEvent {
   sessionId: string;
@@ -45,8 +45,13 @@ export interface EphemeralMicInterface {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Native iOS implementation (development build only)
-// Returns the native implementation if the compiled module is available.
-// Returns null if running in Expo Go (where requireNativeModule throws).
+//
+// Expo SDK 52+ (expo-modules-core 2+): the NativeModule proxy returned by
+// requireNativeModule IS already an EventEmitter — mod.addListener() is the
+// correct and documented API. Wrapping in `new EventEmitter(mod)` is marked
+// @deprecated as of SDK 52. See expo-modules-core EventEmitter.d.ts.
+//
+// Returns null when the compiled module is not available (Expo Go environment).
 // ─────────────────────────────────────────────────────────────────────────────
 function makeNativeImpl(): EphemeralMicInterface | null {
   if (Platform.OS !== "ios") return null;
@@ -55,25 +60,24 @@ function makeNativeImpl(): EphemeralMicInterface | null {
     const { requireNativeModule } = require("expo-modules-core") as typeof import("expo-modules-core");
     const mod = requireNativeModule("EphemeralMic");
 
-    // Subscriptions for the active capture session.
-    // Stored here and removed on stopCapture() to prevent listener leaks
-    // when the user starts and stops capture multiple times.
-    let subs: Array<{ remove(): void }> = [];
+    // Track subscriptions so they can be removed on stopCapture().
+    // Prevents duplicate event delivery when the user starts/stops multiple times.
+    let subs: EventSubscription[] = [];
 
     return {
-      async requestPermission() {
+      async requestPermission(): Promise<boolean> {
         return mod.requestPermission() as Promise<boolean>;
       },
 
-      async startCapture(onChunk, onMetering, onStatus, onError) {
-        // Clean up any leftover subs from the previous session
+      async startCapture(onChunk, onMetering, onStatus, onError): Promise<boolean> {
+        // Remove leftover subs from any previous session before adding new ones
         subs.forEach((s) => s.remove());
         subs = [];
 
-        subs.push(mod.addListener("onAudioChunk", onChunk));
-        subs.push(mod.addListener("onMeteringUpdate", (e: MeteringEvent) => onMetering(e)));
-        subs.push(mod.addListener("onStatusChange", (e: { status: StreamStatus }) => onStatus(e.status)));
-        subs.push(mod.addListener("onError", (e: { message: string }) => onError(e.message)));
+        subs.push(mod.addListener("onAudioChunk", onChunk) as EventSubscription);
+        subs.push(mod.addListener("onMeteringUpdate", (e: MeteringEvent) => onMetering(e)) as EventSubscription);
+        subs.push(mod.addListener("onStatusChange", (e: { status: StreamStatus }) => onStatus(e.status)) as EventSubscription);
+        subs.push(mod.addListener("onError", (e: { message: string }) => onError(e.message)) as EventSubscription);
 
         const ok = await (mod.startCapture() as Promise<boolean>);
         if (!ok) {
@@ -83,24 +87,23 @@ function makeNativeImpl(): EphemeralMicInterface | null {
         return ok;
       },
 
-      async stopCapture() {
+      async stopCapture(): Promise<void> {
         await (mod.stopCapture() as Promise<boolean>);
         subs.forEach((s) => s.remove());
         subs = [];
       },
     };
   } catch {
-    // Native module not compiled in (e.g. Expo Go). Return null so the
-    // caller can decide what to do — on native iOS this is a hard failure.
+    // Native module not compiled in (e.g. Expo Go). Caller decides fallback.
     return null;
   }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Web Audio API implementation (Expo Go / browser preview only)
-// Browser APIs (navigator.mediaDevices, AudioContext) are not available in
-// native React Native iOS runtime. This path is only valid when Platform.OS
-// is "web" or when running inside a Chromium-based Expo Go web preview.
+// Web Audio API implementation (Expo Go web / browser only)
+// Browser APIs (navigator.mediaDevices, AudioContext, ScriptProcessorNode) do
+// NOT exist in the React Native iOS runtime. This path is valid only when
+// Platform.OS === "web".
 // ─────────────────────────────────────────────────────────────────────────────
 function makeWebImpl(): EphemeralMicInterface {
   let ctx: AudioContext | null = null;
@@ -115,7 +118,7 @@ function makeWebImpl(): EphemeralMicInterface {
   const CHUNK_MS = 2000;
 
   return {
-    async requestPermission() {
+    async requestPermission(): Promise<boolean> {
       try {
         const s = await navigator.mediaDevices.getUserMedia({ audio: true });
         s.getTracks().forEach((t) => t.stop());
@@ -125,7 +128,7 @@ function makeWebImpl(): EphemeralMicInterface {
       }
     },
 
-    async startCapture(onChunk, onMetering, onStatus, onError) {
+    async startCapture(onChunk, onMetering, onStatus, onError): Promise<boolean> {
       try {
         onStatus("requesting");
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -147,8 +150,7 @@ function makeWebImpl(): EphemeralMicInterface {
           let sum = 0;
           for (let i = 0; i < inputData.length; i++) sum += inputData[i] * inputData[i];
           const rms = Math.sqrt(sum / inputData.length);
-          const db = 20 * Math.log10(Math.max(rms, 1e-7));
-          onMetering({ db });
+          onMetering({ db: 20 * Math.log10(Math.max(rms, 1e-7)) });
         };
 
         onStatus("listening");
@@ -188,7 +190,7 @@ function makeWebImpl(): EphemeralMicInterface {
       }
     },
 
-    async stopCapture() {
+    async stopCapture(): Promise<void> {
       if (chunkTimer) { clearInterval(chunkTimer); chunkTimer = null; }
       processor?.disconnect();
       source?.disconnect();
@@ -202,28 +204,25 @@ function makeWebImpl(): EphemeralMicInterface {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Runtime selection
-//
-// iOS native dev build → native module (EphemeralMicModule.swift)
-// iOS Expo Go / web   → explicit error (native module unavailable on iOS)
-// Web (Platform.OS === "web") → Web Audio API fallback
 // ─────────────────────────────────────────────────────────────────────────────
 function buildImpl(): EphemeralMicInterface {
   const native = makeNativeImpl();
   if (native) return native;
 
-  // On native iOS, fail explicitly rather than silently falling back to
-  // Web Audio APIs which are not available in the React Native runtime.
+  // On iOS without the compiled native module: fail explicitly.
+  // Web Audio (AudioContext, navigator.mediaDevices) is not available in the
+  // React Native iOS runtime, so silently falling back would cause errors anyway.
   if (Platform.OS === "ios") {
-    const fail = async (label: string): Promise<never> => {
+    const err = (label: string) => {
       throw new Error(
-        `EphemeralMic: native module unavailable on iOS. ` +
-        `Run a development build to enable native PCM capture. (called: ${label})`
+        `EphemeralMic: native module not available on iOS. ` +
+        `Use a development build to enable PCM capture. (called: ${label})`
       );
     };
     return {
-      requestPermission: () => fail("requestPermission"),
-      startCapture: () => fail("startCapture"),
-      stopCapture: () => fail("stopCapture"),
+      requestPermission: () => { err("requestPermission"); return Promise.resolve(false); },
+      startCapture: () => { err("startCapture"); return Promise.resolve(false); },
+      stopCapture: () => { err("stopCapture"); return Promise.resolve(); },
     };
   }
 
