@@ -66,7 +66,7 @@ function AnimatedBar({ index, metering, isActive, color, delay }: AnimatedBarPro
           MIN_HEIGHT + Math.random() * (MAX_HEIGHT - MIN_HEIGHT),
           {
             duration: 300 + Math.random() * 400,
-            easing: Easing.inOut(Easing.sine),
+            easing: Easing.inOut(Easing.sin),
           }
         ),
         -1,
