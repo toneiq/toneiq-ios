@@ -2,11 +2,11 @@
  * EphemeralMic — JavaScript interface for in-memory PCM microphone capture.
  *
  * iOS native build: delegates to EphemeralMicModule (AVAudioEngine tap).
- *   → Truly file-free: AVAudioEngine.inputNode.installTap() delivers PCM
- *     frames directly in memory. No AVAudioRecorder, no file I/O.
+ *   → File-free: AVAudioEngine.inputNode.installTap() delivers PCM frames
+ *     directly in memory. No AVAudioRecorder, no file I/O.
  *
- * Expo Go / web fallback: uses Web Audio API (AnalyserNode + ScriptProcessor)
- *   → Also file-free: Web Audio operates entirely in memory via browser APIs.
+ * Expo Go / web fallback: uses Web Audio API (ScriptProcessorNode).
+ *   → Also file-free: Web Audio operates entirely in browser memory.
  *
  * No files are created or read in either path.
  */
@@ -16,7 +16,6 @@ import { Platform } from "react-native";
 export interface AudioChunkEvent {
   sessionId: string;
   sequenceNumber: number;
-  /** Raw PCM Float32LE samples encoded as base64 (native) or JSON float array (web). */
   base64Pcm: string;
   sampleRate: number;
   channels: number;
@@ -48,28 +47,41 @@ export interface EphemeralMicInterface {
 function makeNativeImpl(): EphemeralMicInterface | null {
   if (Platform.OS !== "ios") return null;
   try {
-    // requireNativeModule throws if the module isn't compiled in (Expo Go)
+    // requireNativeModule throws if the module isn't compiled in (e.g. Expo Go)
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const { requireNativeModule } = require("expo-modules-core") as typeof import("expo-modules-core");
     const mod = requireNativeModule("EphemeralMic");
+
+    // Active listener subscriptions for the current capture session.
+    // Stored so they can be removed on stopCapture() to prevent listener leaks.
+    let subs: Array<{ remove(): void }> = [];
 
     return {
       async requestPermission() {
         return mod.requestPermission() as Promise<boolean>;
       },
       async startCapture(onChunk, onMetering, onStatus, onError) {
-        const subs = [
-          mod.addListener("onAudioChunk", onChunk),
-          mod.addListener("onMeteringUpdate", (e: MeteringEvent) => onMetering(e)),
-          mod.addListener("onStatusChange", (e: { status: StreamStatus }) => onStatus(e.status)),
-          mod.addListener("onError", (e: { message: string }) => onError(e.message)),
-        ];
+        // Remove any leftover subscriptions from a previous session
+        subs.forEach((s) => s.remove());
+        subs = [];
+
+        subs.push(mod.addListener("onAudioChunk", onChunk));
+        subs.push(mod.addListener("onMeteringUpdate", (e: MeteringEvent) => onMetering(e)));
+        subs.push(mod.addListener("onStatusChange", (e: { status: StreamStatus }) => onStatus(e.status)));
+        subs.push(mod.addListener("onError", (e: { message: string }) => onError(e.message)));
+
         const ok = await (mod.startCapture() as Promise<boolean>);
-        if (!ok) subs.forEach((s) => s.remove());
+        if (!ok) {
+          subs.forEach((s) => s.remove());
+          subs = [];
+        }
         return ok;
       },
       async stopCapture() {
         await (mod.stopCapture() as Promise<boolean>);
+        // Remove all listeners — prevents duplicate callbacks on restart
+        subs.forEach((s) => s.remove());
+        subs = [];
       },
     };
   } catch {
@@ -112,7 +124,6 @@ function makeWebImpl(): EphemeralMicInterface {
         source = ctx.createMediaStreamSource(stream);
         analyser = ctx.createAnalyser();
         analyser.fftSize = 256;
-        // ScriptProcessor for PCM frame access (deprecated but universally supported)
         processor = ctx.createScriptProcessor(4096, 1, 1);
 
         source.connect(analyser);
@@ -127,7 +138,6 @@ function makeWebImpl(): EphemeralMicInterface {
           const inputData = e.inputBuffer.getChannelData(0);
           accumulator.push(new Float32Array(inputData));
 
-          // Metering: RMS → dBFS
           let sum = 0;
           for (let i = 0; i < inputData.length; i++) sum += inputData[i] * inputData[i];
           const rms = Math.sqrt(sum / inputData.length);
@@ -140,7 +150,6 @@ function makeWebImpl(): EphemeralMicInterface {
         chunkTimer = setInterval(() => {
           if (accumulator.length === 0) return;
 
-          // Concatenate all accumulated Float32 frames
           const totalLength = accumulator.reduce((n, a) => n + a.length, 0);
           const merged = new Float32Array(totalLength);
           let offset = 0;
@@ -153,7 +162,6 @@ function makeWebImpl(): EphemeralMicInterface {
           const sampleRate = ctx?.sampleRate ?? 44100;
           const durationMs = (totalLength / sampleRate) * 1000;
 
-          // Encode Float32 array as base64 for the API
           const bytes = new Uint8Array(merged.buffer);
           let binary = "";
           for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
