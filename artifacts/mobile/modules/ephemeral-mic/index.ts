@@ -1,14 +1,16 @@
 /**
  * EphemeralMic — JavaScript interface for in-memory PCM microphone capture.
  *
- * iOS native build: delegates to EphemeralMicModule (AVAudioEngine tap).
- *   → File-free: AVAudioEngine.inputNode.installTap() delivers PCM frames
- *     directly in memory. No AVAudioRecorder, no file I/O.
+ * iOS native development build:
+ *   Uses EphemeralMicModule (AVAudioEngine.inputNode.installTap) for true
+ *   file-free PCM capture. No AVAudioRecorder. No disk I/O.
  *
- * Expo Go / web fallback: uses Web Audio API (ScriptProcessorNode).
- *   → Also file-free: Web Audio operates entirely in browser memory.
+ * Web / Expo Go preview fallback:
+ *   Uses Web Audio API (ScriptProcessorNode) when running in a browser context.
+ *   NOT valid for native iOS runtime — native iOS will fail explicitly if the
+ *   native module is unavailable (see makeNativeImpl guard below).
  *
- * No files are created or read in either path.
+ * Nothing is written to device storage in either path.
  */
 
 import { Platform } from "react-native";
@@ -43,25 +45,28 @@ export interface EphemeralMicInterface {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Native iOS implementation (development build only)
+// Returns the native implementation if the compiled module is available.
+// Returns null if running in Expo Go (where requireNativeModule throws).
 // ─────────────────────────────────────────────────────────────────────────────
 function makeNativeImpl(): EphemeralMicInterface | null {
   if (Platform.OS !== "ios") return null;
   try {
-    // requireNativeModule throws if the module isn't compiled in (e.g. Expo Go)
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const { requireNativeModule } = require("expo-modules-core") as typeof import("expo-modules-core");
     const mod = requireNativeModule("EphemeralMic");
 
-    // Active listener subscriptions for the current capture session.
-    // Stored so they can be removed on stopCapture() to prevent listener leaks.
+    // Subscriptions for the active capture session.
+    // Stored here and removed on stopCapture() to prevent listener leaks
+    // when the user starts and stops capture multiple times.
     let subs: Array<{ remove(): void }> = [];
 
     return {
       async requestPermission() {
         return mod.requestPermission() as Promise<boolean>;
       },
+
       async startCapture(onChunk, onMetering, onStatus, onError) {
-        // Remove any leftover subscriptions from a previous session
+        // Clean up any leftover subs from the previous session
         subs.forEach((s) => s.remove());
         subs = [];
 
@@ -77,33 +82,37 @@ function makeNativeImpl(): EphemeralMicInterface | null {
         }
         return ok;
       },
+
       async stopCapture() {
         await (mod.stopCapture() as Promise<boolean>);
-        // Remove all listeners — prevents duplicate callbacks on restart
         subs.forEach((s) => s.remove());
         subs = [];
       },
     };
   } catch {
+    // Native module not compiled in (e.g. Expo Go). Return null so the
+    // caller can decide what to do — on native iOS this is a hard failure.
     return null;
   }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Web Audio API fallback (works in Expo Go web preview and browsers)
+// Web Audio API implementation (Expo Go / browser preview only)
+// Browser APIs (navigator.mediaDevices, AudioContext) are not available in
+// native React Native iOS runtime. This path is only valid when Platform.OS
+// is "web" or when running inside a Chromium-based Expo Go web preview.
 // ─────────────────────────────────────────────────────────────────────────────
 function makeWebImpl(): EphemeralMicInterface {
   let ctx: AudioContext | null = null;
   let source: MediaStreamAudioSourceNode | null = null;
   let processor: ScriptProcessorNode | null = null;
-  let analyser: AnalyserNode | null = null;
   let stream: MediaStream | null = null;
   let accumulator: Float32Array[] = [];
   let chunkTimer: ReturnType<typeof setInterval> | null = null;
   let sessionId = "";
   let seq = 0;
 
-  const CHUNK_INTERVAL_MS = 2000;
+  const CHUNK_MS = 2000;
 
   return {
     async requestPermission() {
@@ -122,11 +131,8 @@ function makeWebImpl(): EphemeralMicInterface {
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         ctx = new AudioContext();
         source = ctx.createMediaStreamSource(stream);
-        analyser = ctx.createAnalyser();
-        analyser.fftSize = 256;
         processor = ctx.createScriptProcessor(4096, 1, 1);
 
-        source.connect(analyser);
         source.connect(processor);
         processor.connect(ctx.destination);
 
@@ -149,35 +155,29 @@ function makeWebImpl(): EphemeralMicInterface {
 
         chunkTimer = setInterval(() => {
           if (accumulator.length === 0) return;
-
           const totalLength = accumulator.reduce((n, a) => n + a.length, 0);
           const merged = new Float32Array(totalLength);
           let offset = 0;
-          for (const chunk of accumulator) {
-            merged.set(chunk, offset);
-            offset += chunk.length;
-          }
+          for (const chunk of accumulator) { merged.set(chunk, offset); offset += chunk.length; }
           accumulator = [];
 
           const sampleRate = ctx?.sampleRate ?? 44100;
           const durationMs = (totalLength / sampleRate) * 1000;
-
           const bytes = new Uint8Array(merged.buffer);
           let binary = "";
           for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-          const base64Pcm = btoa(binary);
 
           onChunk({
             sessionId,
             sequenceNumber: seq++,
-            base64Pcm,
+            base64Pcm: btoa(binary),
             sampleRate,
             channels: 1,
             encoding: "pcm_f32le",
             durationMs,
             timestamp: Date.now(),
           });
-        }, CHUNK_INTERVAL_MS);
+        }, CHUNK_MS);
 
         onStatus("streaming");
         return true;
@@ -192,19 +192,44 @@ function makeWebImpl(): EphemeralMicInterface {
       if (chunkTimer) { clearInterval(chunkTimer); chunkTimer = null; }
       processor?.disconnect();
       source?.disconnect();
-      analyser?.disconnect();
       stream?.getTracks().forEach((t) => t.stop());
       await ctx?.close();
-      ctx = null; source = null; processor = null; analyser = null; stream = null;
+      ctx = null; source = null; processor = null; stream = null;
       accumulator = [];
     },
   };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Export the best available implementation
+// Runtime selection
+//
+// iOS native dev build → native module (EphemeralMicModule.swift)
+// iOS Expo Go / web   → explicit error (native module unavailable on iOS)
+// Web (Platform.OS === "web") → Web Audio API fallback
 // ─────────────────────────────────────────────────────────────────────────────
-export const EphemeralMic: EphemeralMicInterface =
-  makeNativeImpl() ?? makeWebImpl();
+function buildImpl(): EphemeralMicInterface {
+  const native = makeNativeImpl();
+  if (native) return native;
 
+  // On native iOS, fail explicitly rather than silently falling back to
+  // Web Audio APIs which are not available in the React Native runtime.
+  if (Platform.OS === "ios") {
+    const fail = async (label: string): Promise<never> => {
+      throw new Error(
+        `EphemeralMic: native module unavailable on iOS. ` +
+        `Run a development build to enable native PCM capture. (called: ${label})`
+      );
+    };
+    return {
+      requestPermission: () => fail("requestPermission"),
+      startCapture: () => fail("startCapture"),
+      stopCapture: () => fail("stopCapture"),
+    };
+  }
+
+  // Web / Expo Go web preview
+  return makeWebImpl();
+}
+
+export const EphemeralMic: EphemeralMicInterface = buildImpl();
 export default EphemeralMic;
