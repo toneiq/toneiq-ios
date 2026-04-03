@@ -9,7 +9,9 @@
     "serve": "node server/serve.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "prebuild": "expo prebuild --platform ios --clean",
-    "prebuild:android": "expo prebuild --platform android --clean"
+    "prebuild:android": "expo prebuild --platform android --clean",
+    "android": "expo run:android",
+    "ios": "expo run:ios"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",
@@ -60,6 +62,9 @@
   "dependencies": {
     "expo-dev-client": "^55.0.22",
     "expo-modules-core": "^3.0.29",
-    "react-native-sse": "^1.2.1"
+    "react-native-sse": "^1.2.1",
+    "expo": "~54.0.33",
+    "react": "19.1.0",
+    "react-native": "0.81.5"
   }
 }
