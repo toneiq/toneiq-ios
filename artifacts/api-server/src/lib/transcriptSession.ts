@@ -1,6 +1,9 @@
 /**
  * TranscriptSession — per-session Deepgram WebSocket + SSE client registry.
  *
+ * Uses native Node.js WebSocket (v21+) instead of the Deepgram SDK wrapper,
+ * which has an auth-header injection bug in SDK v5 ReconnectingWebSocket.
+ *
  * Lifecycle:
  *  1. SSE client connects → session shell created (no Deepgram yet)
  *  2. First audio chunk arrives → Deepgram WS starts, sampleRate known
@@ -9,11 +12,9 @@
  *
  * Ephemeral guarantees:
  *  - Audio is never stored. PCM bytes are forwarded then released.
- *  - mip_opt_out=true: Deepgram discards audio after processing.
  *  - Transcripts held in-memory only; never written to disk or DB.
  */
 
-import { DefaultDeepgramClient } from "@deepgram/sdk";
 import type { Response } from "express";
 import { logger } from "./logger";
 
@@ -28,16 +29,16 @@ export interface TranscriptEvent {
 const IDLE_TIMEOUT_MS = 15_000;
 const AUDIO_QUEUE_MAX = 50;
 
-type V1Socket = Awaited<ReturnType<InstanceType<typeof DefaultDeepgramClient>["listen"]["v1"]["connect"]>>;
+const DEEPGRAM_WS_BASE = "wss://api.deepgram.com/v1/listen";
 
 interface Session {
   sessionId: string;
   sseClients: Set<Response>;
-  sampleRate: number;          // 0 = not yet known (no audio received)
+  sampleRate: number;         // 0 = not yet known
   idleTimer: ReturnType<typeof setTimeout> | null;
   chunkCount: number;
-  socket: V1Socket | null;
-  deepgramStarting: boolean;   // true while connect() is in-flight
+  ws: WebSocket | null;
+  wsStarting: boolean;        // true while WS is connecting
   pendingAudio: Buffer[];
   closed: boolean;
 }
@@ -61,82 +62,93 @@ function resetIdleTimer(session: Session): void {
   }, IDLE_TIMEOUT_MS);
 }
 
-// ── Deepgram socket ───────────────────────────────────────────────────────────
+// ── Deepgram WebSocket ────────────────────────────────────────────────────────
 
-async function startDeepgramSocket(session: Session): Promise<void> {
-  if (!process.env["DEEPGRAM_API_KEY"]) throw new Error("DEEPGRAM_API_KEY is not set");
-  if (session.closed || session.socket) return;
-
-  session.deepgramStarting = true;
-
-  // SDK v5 reads DEEPGRAM_API_KEY from env via HeaderAuthProvider
-  const dg = new DefaultDeepgramClient();
-
-  const socket = await dg.listen.v1.connect({
-    model: "nova-2",
-    encoding: "linear16",
-    sample_rate: session.sampleRate,
-    channels: 1,
-    interim_results: true,
-    punctuate: true,
-    smart_format: true,
-    // mip_opt_out=true: Deepgram immediately discards audio after transcription
-    mip_opt_out: true,
-  });
-
-  session.deepgramStarting = false;
-
-  if (session.closed) {
-    try { socket.sendCloseStream({}); } catch {}
+function startDeepgramSocket(session: Session): void {
+  const apiKey = process.env["DEEPGRAM_API_KEY"];
+  if (!apiKey) {
+    pushEvent(session, { type: "error", sessionId: session.sessionId, message: "DEEPGRAM_API_KEY not set" });
     return;
   }
+  if (session.closed || session.ws || session.wsStarting) return;
 
-  session.socket = socket;
+  session.wsStarting = true;
 
-  socket.on("open", () => {
+  const params = new URLSearchParams({
+    model: "nova-2",
+    encoding: "linear16",
+    sample_rate: String(session.sampleRate),
+    channels: "1",
+    interim_results: "true",
+    punctuate: "true",
+    smart_format: "true",
+  });
+
+  const url = `${DEEPGRAM_WS_BASE}?${params.toString()}`;
+  logger.info({ sessionId: session.sessionId, url }, "opening deepgram websocket");
+
+  // Use native Node.js WebSocket (available since Node 21)
+  const ws = new WebSocket(url, {
+    headers: { Authorization: `Token ${apiKey}` },
+  } as unknown as string[]);
+
+  ws.addEventListener("open", () => {
+    if (session.closed) { ws.close(); return; }
     logger.info({ sessionId: session.sessionId }, "deepgram websocket open");
+    session.ws = ws;
+    session.wsStarting = false;
+
+    // Flush any audio that arrived while we were connecting
     for (const buf of session.pendingAudio) {
-      try { socket.sendMedia(buf); } catch {}
+      try { ws.send(buf); } catch {}
     }
     session.pendingAudio = [];
     resetIdleTimer(session);
   });
 
-  socket.on("message", (data: unknown) => {
-    const msg = data as {
-      type?: string;
-      is_final?: boolean;
-      channel?: { alternatives?: Array<{ transcript?: string }> };
-    };
+  ws.addEventListener("message", (event: MessageEvent) => {
+    try {
+      const msg = JSON.parse(event.data as string) as {
+        type?: string;
+        is_final?: boolean;
+        channel?: { alternatives?: Array<{ transcript?: string }> };
+      };
 
-    if (msg.type !== "Results") return;
+      if (msg.type !== "Results") return;
 
-    const text = msg.channel?.alternatives?.[0]?.transcript ?? "";
-    const isFinal = msg.is_final ?? false;
+      const text = msg.channel?.alternatives?.[0]?.transcript ?? "";
+      const isFinal = msg.is_final ?? false;
 
-    if (!text) return;
+      if (!text) return;
 
-    pushEvent(session, { type: "transcript", sessionId: session.sessionId, text, isFinal });
-    logger.info({ sessionId: session.sessionId, isFinal, length: text.length }, "transcript event");
+      pushEvent(session, { type: "transcript", sessionId: session.sessionId, text, isFinal });
+      logger.info({ sessionId: session.sessionId, isFinal, length: text.length }, "transcript event");
+    } catch (err) {
+      logger.warn({ sessionId: session.sessionId, err }, "failed to parse deepgram message");
+    }
   });
 
-  socket.on("error", (err: unknown) => {
-    logger.error({ sessionId: session.sessionId, err }, "deepgram error");
-    pushEvent(session, { type: "error", sessionId: session.sessionId, message: String(err) });
+  ws.addEventListener("error", (event: Event) => {
+    const msg = (event as ErrorEvent).message ?? "WebSocket error";
+    logger.error({ sessionId: session.sessionId, msg }, "deepgram websocket error");
+    pushEvent(session, { type: "error", sessionId: session.sessionId, message: msg });
   });
 
-  socket.on("close", () => {
-    logger.info({ sessionId: session.sessionId }, "deepgram websocket closed");
-    pushEvent(session, { type: "end", sessionId: session.sessionId });
+  ws.addEventListener("close", (event: CloseEvent) => {
+    logger.info(
+      { sessionId: session.sessionId, code: event.code, reason: event.reason },
+      "deepgram websocket closed"
+    );
+    session.ws = null;
+    session.wsStarting = false;
+    if (!session.closed) {
+      pushEvent(session, { type: "end", sessionId: session.sessionId });
+    }
   });
 }
 
 // ── session lifecycle ─────────────────────────────────────────────────────────
 
-/**
- * Create a bare session shell with no Deepgram connection.
- * Deepgram starts on the first audio chunk (when sampleRate is known).
- */
 function createShell(sessionId: string): Session {
   const session: Session = {
     sessionId,
@@ -144,8 +156,8 @@ function createShell(sessionId: string): Session {
     sampleRate: 0,
     idleTimer: null,
     chunkCount: 0,
-    socket: null,
-    deepgramStarting: false,
+    ws: null,
+    wsStarting: false,
     pendingAudio: [],
     closed: false,
   };
@@ -157,14 +169,11 @@ function createShell(sessionId: string): Session {
 
 /**
  * Register an SSE response for this session.
- * Creates the session shell if it doesn't exist yet so the client
- * receives all future transcript events even if audio hasn't started.
+ * Creates the session shell if needed so the client receives all future events.
  */
 export function subscribeSSE(sessionId: string, res: Response): void {
   let session = sessions.get(sessionId);
-  if (!session) {
-    session = createShell(sessionId);
-  }
+  if (!session) session = createShell(sessionId);
 
   session.sseClients.add(res);
   logger.info({ sessionId, totalClients: session.sseClients.size }, "SSE client subscribed");
@@ -176,33 +185,26 @@ export function subscribeSSE(sessionId: string, res: Response): void {
 }
 
 /**
- * Forward decoded Int16LE PCM bytes to Deepgram for this session.
+ * Forward decoded Int16LE PCM bytes to Deepgram.
  * Starts the Deepgram WebSocket on first call (sampleRate now known).
  * Buffers audio while the WebSocket is still connecting.
  */
 export function sendAudio(sessionId: string, int16Buffer: Buffer, sampleRate: number): void {
   let session = sessions.get(sessionId);
-  if (!session) {
-    session = createShell(sessionId);
-  }
+  if (!session) session = createShell(sessionId);
 
-  // First audio chunk: now we know sampleRate, start Deepgram
-  if (!session.socket && !session.deepgramStarting && !session.closed) {
+  if (!session.ws && !session.wsStarting && !session.closed) {
     session.sampleRate = sampleRate;
-    startDeepgramSocket(session).catch((err) => {
-      logger.error({ sessionId, err }, "failed to connect deepgram websocket");
-      pushEvent(session!, { type: "error", sessionId, message: "Transcription connection failed" });
-    });
+    startDeepgramSocket(session);
   }
 
   session.chunkCount += 1;
 
-  if (session.socket) {
-    try { session.socket.sendMedia(int16Buffer); } catch (err) {
+  if (session.ws && session.ws.readyState === WebSocket.OPEN) {
+    try { session.ws.send(int16Buffer); } catch (err) {
       logger.warn({ sessionId, err }, "sendMedia failed");
     }
   } else {
-    // Buffer until socket opens
     if (session.pendingAudio.length < AUDIO_QUEUE_MAX) {
       session.pendingAudio.push(int16Buffer);
     }
@@ -217,10 +219,13 @@ export function closeSession(sessionId: string): void {
 
   session.closed = true;
   if (session.idleTimer) clearTimeout(session.idleTimer);
-
   session.pendingAudio = [];
 
-  try { session.socket?.sendCloseStream({}); } catch {}
+  // Send Deepgram CloseStream and close the WS
+  if (session.ws && session.ws.readyState === WebSocket.OPEN) {
+    try { session.ws.send(JSON.stringify({ type: "CloseStream" })); } catch {}
+    try { session.ws.close(); } catch {}
+  }
 
   pushEvent(session, { type: "end", sessionId });
 
