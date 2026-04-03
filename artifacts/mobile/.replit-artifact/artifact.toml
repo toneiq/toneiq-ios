@@ -1,6 +1,6 @@
 kind = "mobile"
 previewPath = "/"
-title = "Ephemeral Mic"
+title = "ToneIQ"
 version = "1.0.0"
 id = "artifacts/mobile"
 router = "expo-domain"

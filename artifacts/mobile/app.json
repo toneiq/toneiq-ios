@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "Ephemeral Mic",
-    "slug": "mobile",
+    "name": "ToneIQ",
+    "slug": "toneiq",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
@@ -16,8 +16,9 @@
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "ai.toneiq.ephemeral",
+      "buildNumber": "1",
       "infoPlist": {
-        "NSMicrophoneUsageDescription": "This app captures live audio for real-time ephemeral streaming. Nothing is saved to your device."
+        "NSMicrophoneUsageDescription": "ToneIQ captures live audio for real-time ephemeral streaming. Nothing is saved to your device."
       }
     },
     "android": {
@@ -37,6 +38,11 @@
       "expo-font",
       "expo-web-browser"
     ],
+    "extra": {
+      "eas": {
+        "projectId": ""
+      }
+    },
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
