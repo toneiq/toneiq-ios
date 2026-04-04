@@ -1,0 +1,76 @@
+name: EAS iOS Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: 'Build profile'
+        required: true
+        default: 'production'
+        type: choice
+        options:
+          - production
+          - preview
+
+jobs:
+  build:
+    name: Build iOS (${{ github.event.inputs.profile }})
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Setup Expo + EAS CLI
+        uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+
+      - name: Verify EAS auth
+        run: eas whoami
+
+      - name: Link EAS project (first run only)
+        working-directory: artifacts/mobile
+        run: |
+          eas init \
+            --id ${{ secrets.EAS_PROJECT_ID }} \
+            --non-interactive
+        env:
+          EAS_NO_VCS: 1
+
+      - name: Run EAS iOS build
+        working-directory: artifacts/mobile
+        run: |
+          eas build \
+            --profile ${{ github.event.inputs.profile }} \
+            --platform ios \
+            --non-interactive \
+            --no-wait
+        env:
+          EXPO_APPLE_ID: ${{ secrets.EXPO_APPLE_ID }}
+          EXPO_APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.EXPO_APPLE_APP_SPECIFIC_PASSWORD }}
+          EAS_NO_VCS: 1
+
+      - name: Build queued
+        run: |
+          echo ""
+          echo "✅ Build submitted to EAS cloud Xcode servers."
+          echo ""
+          echo "Track progress at:"
+          echo "  https://expo.dev/accounts/${{ secrets.EXPO_USERNAME }}/projects/toneiq/builds"
+          echo ""
+          echo "Typical build time: 30-45 minutes."
+          echo "TestFlight notification arrives within 15 min of upload completion."

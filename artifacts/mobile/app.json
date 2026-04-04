@@ -38,11 +38,6 @@
       "expo-font",
       "expo-web-browser"
     ],
-    "extra": {
-      "eas": {
-        "projectId": ""
-      }
-    },
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
